@@ -210,6 +210,7 @@ export const SEED_PAGES: readonly PageDocument[] = [
           coupons: [
             { id: 'cp_1', code: 'SUMMER20', discountText: '立減 $20', conditionText: '滿 $100 可用' },
             { id: 'cp_2', code: 'VIP50', discountText: '立減 $50', conditionText: '滿 $200 可用' },
+            { id: 'cp_3', code: 'BEACH15', discountText: '全場 85 折', conditionText: '不限金額適用' },
           ],
         },
       },
