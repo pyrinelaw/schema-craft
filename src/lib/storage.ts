@@ -1,5 +1,6 @@
 import { Redis } from '@upstash/redis';
 import { z } from 'zod';
+import { DEFAULT_ENDS_AT } from '@/schemas/components/shared';
 import { PageDocumentSchema, type PageDocument } from '@/schemas/page';
 
 /**
@@ -185,7 +186,7 @@ export const SEED_PAGES: readonly PageDocument[] = [
           ctaText: '立即開搶',
           ctaHref: '#products',
           textAlign: 'center',
-          endsAt: '2026-12-31T23:59:59.000Z',
+          endsAt: DEFAULT_ENDS_AT,
         },
       },
       {
@@ -220,7 +221,7 @@ export const SEED_PAGES: readonly PageDocument[] = [
         props: {
           title: '限時閃購專區',
           badgeText: 'FLASH SALE',
-          endsAt: '2026-12-31T23:59:59.000Z',
+          endsAt: DEFAULT_ENDS_AT,
           claimedPercent: 62,
           ctaText: '立即搶購',
           ctaHref: '#flash',
@@ -331,7 +332,7 @@ export const SEED_PAGES: readonly PageDocument[] = [
         props: {
           title: '早鳥預購即將結束',
           subtitle: '預購期間享全系列 88 折禮遇',
-          endsAt: '2026-12-31T23:59:59.000Z',
+          endsAt: DEFAULT_ENDS_AT,
           expiredText: '預購優惠已結束',
           showSeconds: true,
         },

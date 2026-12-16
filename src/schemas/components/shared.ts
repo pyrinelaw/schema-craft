@@ -5,7 +5,7 @@ export const DEFAULT_BANNER_IMAGE_URL =
   'https://images.unsplash.com/photo-1507525428034-b723cf961d3e?w=1200&q=80';
 export const DEFAULT_PRODUCT_IMAGE_URL =
   'https://images.unsplash.com/photo-1590874103328-eac38a683ce7?w=600&q=80';
-export const DEFAULT_ENDS_AT = '2026-12-31T23:59:59.000Z';
+export const DEFAULT_ENDS_AT = '2027-02-28T23:59:59.000Z';
 
 const SLUG_ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
 const ANCHOR_HREF_PATTERN = /^#[a-zA-Z0-9_-]*$/;

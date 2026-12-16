@@ -3,7 +3,7 @@ import { notFound } from 'next/navigation';
 import { connection } from 'next/server';
 import { Suspense } from 'react';
 import { AlertCircle } from 'lucide-react';
-import { StudioPreviewSandbox } from '@/components/studio/StudioPreviewSandbox';
+import { BuilderStudio } from '@/components/studio/BuilderStudio';
 import { getPageById, isStorageError } from '@/lib/storage';
 import { PageIdSchema, type PageDocument } from '@/schemas/page';
 
@@ -63,7 +63,7 @@ async function StudioContent({ params }: StudioPageProps) {
     notFound();
   }
 
-  return <StudioPreviewSandbox initialPage={page} />;
+  return <BuilderStudio initialPage={page} />;
 }
 
 export default function StudioPage({ params }: StudioPageProps) {

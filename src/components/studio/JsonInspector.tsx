@@ -1,0 +1,563 @@
+'use client';
+
+import { useMemo, useState } from 'react';
+import {
+  AlertCircle,
+  CheckCircle2,
+  Code2,
+  FileJson,
+  Lock,
+  RotateCcw,
+  ShieldCheck,
+  Terminal,
+  Trash2,
+} from 'lucide-react';
+import { z } from 'zod';
+import type { PatchApplyResult, ValidationIssue } from '@/lib/patch';
+import type { Component, PageDocument, SourceMode } from '@/schemas/page';
+import {
+  COMPONENT_REGISTRY,
+  getComponentRegistryEntry,
+  REGISTERED_COMPONENT_TYPES,
+} from '@/schemas/registry';
+
+export type ValidationLogEntry = {
+  readonly id: string;
+  readonly timestamp: string;
+  readonly action: string;
+  readonly status: 'passed' | 'blocked';
+  readonly issues: readonly ValidationIssue[];
+  readonly patchSummary?: string;
+};
+
+type InspectorTab = 'json' | 'schema' | 'logs';
+
+type EditorDraftState = {
+  readonly contextKey: string;
+  readonly baseJson: string;
+  readonly syncedJson: string | null;
+  readonly text: string;
+  readonly parseError: string | null;
+  readonly issues: readonly ValidationIssue[];
+};
+
+export type JsonInspectorProps = {
+  readonly page: PageDocument;
+  readonly sourceMode: SourceMode;
+  readonly selectedComponentId: string | null;
+  readonly validationLogs: readonly ValidationLogEntry[];
+  readonly onSelectComponent?: (componentId: string | null) => void;
+  readonly onApplyPageDocument: (
+    candidateDoc: unknown,
+    actionLabel: string,
+  ) => PatchApplyResult;
+  readonly onRemoveComponent?: (componentId: string) => void;
+};
+
+/**
+ * 右側 JSON 編輯與 Zod 校驗診斷面板：
+ * - 點擊中間畫布組件時自動切換至單組件上下文檢視，並支援切回整頁文檔。
+ * - 編輯 JSON 通過 `PageDocumentSchema.safeParse()` 後立即同步畫布；
+ *   若語法錯誤或違反 Zod 規則，僅在本面板標示精確錯誤路徑，絕不破壞 `iframe` 畫面。
+ */
+export function JsonInspector({
+  page,
+  sourceMode,
+  selectedComponentId,
+  validationLogs,
+  onSelectComponent,
+  onApplyPageDocument,
+  onRemoveComponent,
+}: JsonInspectorProps) {
+  const [activeTab, setActiveTab] = useState<InspectorTab>('json');
+  const [pageOverrideForComponentId, setPageOverrideForComponentId] = useState<
+    string | null
+  >(null);
+  const [editorDraft, setEditorDraft] = useState<EditorDraftState | null>(null);
+
+  const activeComponents =
+    sourceMode === 'published'
+      ? page.publishedComponents
+      : page.draftComponents;
+  const selectedIndex = selectedComponentId
+    ? activeComponents.findIndex((item) => item.id === selectedComponentId)
+    : -1;
+  const selectedComponent: Component | null =
+    selectedIndex >= 0 ? activeComponents[selectedIndex] : null;
+
+  const effectiveScope: 'component' | 'page' =
+    selectedComponent && pageOverrideForComponentId !== selectedComponent.id
+      ? 'component'
+      : 'page';
+
+  const contextTarget =
+    effectiveScope === 'component' && selectedComponent
+      ? selectedComponent
+      : page;
+  const committedJson = useMemo(
+    () => JSON.stringify(contextTarget, null, 2),
+    [contextTarget],
+  );
+  const contextKey = `${sourceMode}:${effectiveScope}:${selectedComponent?.id ?? 'page'}`;
+
+  const activeDraft =
+    editorDraft &&
+    editorDraft.contextKey === contextKey &&
+    (editorDraft.baseJson === committedJson ||
+      editorDraft.syncedJson === committedJson)
+      ? editorDraft
+      : null;
+
+  const editorText = activeDraft ? activeDraft.text : committedJson;
+  const parseError = activeDraft?.parseError ?? null;
+  const issues = activeDraft?.issues ?? [];
+  const isReadOnly = sourceMode !== 'draft';
+  const hasValidationErrors = parseError !== null || issues.length > 0;
+  const blockedLogCount = validationLogs.filter(
+    (entry) => entry.status === 'blocked',
+  ).length;
+
+  const schemaSpecPreview = useMemo(() => {
+    if (selectedComponent) {
+      const entry = getComponentRegistryEntry(selectedComponent.type);
+      return JSON.stringify(
+        {
+          type: entry.type,
+          category: entry.category,
+          description: entry.description,
+          jsonSchema: z.toJSONSchema(entry.propsSchema),
+          defaultProps: entry.defaultProps,
+        },
+        null,
+        2,
+      );
+    }
+
+    const summary = Object.fromEntries(
+      REGISTERED_COMPONENT_TYPES.map((type) => {
+        const entry = COMPONENT_REGISTRY[type];
+        return [
+          type,
+          {
+            category: entry.category,
+            description: entry.description,
+            jsonSchema: z.toJSONSchema(entry.propsSchema),
+          },
+        ];
+      }),
+    );
+    return JSON.stringify(summary, null, 2);
+  }, [selectedComponent]);
+
+  const handleJsonChange = (nextText: string) => {
+    if (isReadOnly) return;
+
+    let parsedInput: unknown;
+    try {
+      parsedInput = JSON.parse(nextText);
+    } catch (error) {
+      setEditorDraft({
+        contextKey,
+        baseJson: committedJson,
+        syncedJson: null,
+        text: nextText,
+        parseError:
+          error instanceof Error ? error.message : 'Invalid JSON syntax',
+        issues: [],
+      });
+      return;
+    }
+
+    let candidateDoc: unknown = parsedInput;
+    let actionLabel = 'JSON Edit (Page)';
+
+    if (
+      effectiveScope === 'component' &&
+      selectedComponent &&
+      selectedIndex >= 0
+    ) {
+      const nextDraftComponents = page.draftComponents.map((item, index) =>
+        index === selectedIndex ? parsedInput : item,
+      );
+      candidateDoc = {
+        ...page,
+        draftComponents: nextDraftComponents,
+      };
+      actionLabel = `JSON Edit (${selectedComponent.type} #${selectedComponent.id})`;
+    }
+
+    const result = onApplyPageDocument(candidateDoc, actionLabel);
+    if (!result.ok) {
+      setEditorDraft({
+        contextKey,
+        baseJson: committedJson,
+        syncedJson: null,
+        text: nextText,
+        parseError: null,
+        issues: result.issues,
+      });
+      return;
+    }
+
+    const updatedComponent =
+      effectiveScope === 'component' && selectedIndex >= 0
+        ? result.document.draftComponents[selectedIndex]
+        : null;
+    const nextCommittedTarget =
+      effectiveScope === 'component' && updatedComponent
+        ? updatedComponent
+        : result.document;
+    const nextCommittedJson = JSON.stringify(nextCommittedTarget, null, 2);
+    const nextContextKey = `${sourceMode}:${effectiveScope}:${
+      effectiveScope === 'component' && updatedComponent
+        ? updatedComponent.id
+        : 'page'
+    }`;
+
+    if (
+      effectiveScope === 'component' &&
+      updatedComponent &&
+      selectedComponent &&
+      updatedComponent.id !== selectedComponent.id
+    ) {
+      onSelectComponent?.(updatedComponent.id);
+    }
+
+    setEditorDraft({
+      contextKey: nextContextKey,
+      baseJson: committedJson,
+      syncedJson: nextCommittedJson,
+      text: nextText,
+      parseError: null,
+      issues: [],
+    });
+  };
+
+  const handleResetEditor = () => {
+    setEditorDraft(null);
+  };
+
+  const handleSwitchScope = (nextScope: 'component' | 'page') => {
+    setEditorDraft(null);
+    if (nextScope === 'page' && selectedComponent) {
+      setPageOverrideForComponentId(selectedComponent.id);
+      return;
+    }
+    setPageOverrideForComponentId(null);
+  };
+
+  return (
+    <aside
+      aria-label="Code Editor and Property Schema"
+      className="flex h-full min-h-0 flex-col bg-zinc-950 text-zinc-100"
+    >
+      {/* 標題列與上下文指示 */}
+      <header className="flex items-center justify-between gap-2 border-b border-zinc-800 px-3.5 py-2.5">
+        <div className="flex items-center gap-2">
+          <Code2 className="size-4 text-indigo-400" aria-hidden />
+          <span className="text-xs font-semibold tracking-tight text-zinc-100">
+            Code Editor &amp; Schema
+          </span>
+        </div>
+
+        <span
+          data-validation-status={hasValidationErrors ? 'invalid' : 'valid'}
+          className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+            hasValidationErrors
+              ? 'bg-rose-500/15 text-rose-300 ring-1 ring-rose-500/30'
+              : 'bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30'
+          }`}
+        >
+          {hasValidationErrors ? (
+            <>
+              <AlertCircle className="size-3" aria-hidden />
+              Zod Blocked
+            </>
+          ) : (
+            <>
+              <CheckCircle2 className="size-3" aria-hidden />
+              Zod Valid
+            </>
+          )}
+        </span>
+      </header>
+
+      {/* 分頁切換列 */}
+      <div className="flex items-center justify-between border-b border-zinc-800 bg-zinc-900/60 px-2.5 pt-1.5">
+        <div
+          role="tablist"
+          aria-label="Inspector tabs"
+          className="flex items-center gap-1"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'json'}
+            onClick={() => setActiveTab('json')}
+            className={`inline-flex items-center gap-1.5 border-b-2 px-2.5 py-1.5 text-xs font-medium transition-colors ${
+              activeTab === 'json'
+                ? 'border-indigo-400 text-white'
+                : 'border-transparent text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            <FileJson className="size-3.5" aria-hidden />
+            schema.json
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'schema'}
+            onClick={() => setActiveTab('schema')}
+            className={`inline-flex items-center gap-1.5 border-b-2 px-2.5 py-1.5 text-xs font-medium transition-colors ${
+              activeTab === 'schema'
+                ? 'border-indigo-400 text-white'
+                : 'border-transparent text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            <ShieldCheck className="size-3.5" aria-hidden />
+            Zod Spec
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'logs'}
+            onClick={() => setActiveTab('logs')}
+            className={`inline-flex items-center gap-1.5 border-b-2 px-2.5 py-1.5 text-xs font-medium transition-colors ${
+              activeTab === 'logs'
+                ? 'border-indigo-400 text-white'
+                : 'border-transparent text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            <Terminal className="size-3.5" aria-hidden />
+            Validation Log
+            {blockedLogCount > 0 ? (
+              <span className="rounded-full bg-rose-500/20 px-1.5 py-0.2 font-mono text-[10px] text-rose-300">
+                {blockedLogCount}
+              </span>
+            ) : null}
+          </button>
+        </div>
+      </div>
+
+      {/* Tab 1: 可編輯 JSON（整頁 / 單組件上下文） */}
+      {activeTab === 'json' ? (
+        <div className="flex min-h-0 flex-1 flex-col">
+          {/* 上下文與操作條 */}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800/80 bg-zinc-900/40 px-3 py-2 text-[11px]">
+            <div className="flex items-center gap-1.5">
+              {selectedComponent ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchScope('component')}
+                    className={`rounded px-2 py-0.5 font-mono transition-colors ${
+                      effectiveScope === 'component'
+                        ? 'bg-indigo-500/25 text-indigo-200 ring-1 ring-indigo-500/40'
+                        : 'text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200'
+                    }`}
+                  >
+                    {selectedComponent.type} #{selectedComponent.id}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchScope('page')}
+                    className={`rounded px-2 py-0.5 transition-colors ${
+                      effectiveScope === 'page'
+                        ? 'bg-zinc-700 text-white'
+                        : 'text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200'
+                    }`}
+                  >
+                    Full Page
+                  </button>
+                </>
+              ) : (
+                <span className="rounded bg-zinc-800 px-2 py-0.5 font-mono text-zinc-200">
+                  Full Page ({page.id})
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              {activeDraft ? (
+                <button
+                  type="button"
+                  onClick={handleResetEditor}
+                  className="inline-flex items-center gap-1 rounded border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-zinc-300 transition-colors hover:bg-zinc-800"
+                >
+                  <RotateCcw className="size-3" aria-hidden />
+                  Revert
+                </button>
+              ) : null}
+
+              {!isReadOnly &&
+              effectiveScope === 'component' &&
+              selectedComponent &&
+              onRemoveComponent ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditorDraft(null);
+                    onRemoveComponent(selectedComponent.id);
+                  }}
+                  title="Remove selected component"
+                  className="inline-flex items-center gap-1 rounded border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 text-rose-300 transition-colors hover:bg-rose-500/20"
+                >
+                  <Trash2 className="size-3" aria-hidden />
+                  Delete
+                </button>
+              ) : null}
+            </div>
+          </div>
+
+          {isReadOnly ? (
+            <div className="flex items-center gap-1.5 border-b border-amber-500/20 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-200">
+              <Lock className="size-3.5 shrink-0" aria-hidden />
+              <span>
+                Published 快照為唯讀，切換回 Draft 模式即可編輯並同步。
+              </span>
+            </div>
+          ) : null}
+
+          {/* 代碼編輯區 */}
+          <div className="min-h-0 flex-1 p-2">
+            <textarea
+              aria-label="Schema JSON editor"
+              spellCheck={false}
+              readOnly={isReadOnly}
+              value={editorText}
+              onChange={(event) => handleJsonChange(event.target.value)}
+              className="h-full w-full resize-none rounded-lg border border-zinc-800 bg-zinc-900/70 p-3 font-mono text-xs leading-5 text-zinc-100 focus:border-indigo-500 focus:outline-none read-only:cursor-default read-only:text-zinc-400"
+            />
+          </div>
+
+          {/* 底部即時 Zod 診斷區 */}
+          <div
+            data-testid="zod-diagnostics"
+            className={`max-h-44 overflow-y-auto border-t px-3.5 py-2.5 text-xs ${
+              hasValidationErrors
+                ? 'border-rose-500/40 bg-rose-950/50 text-rose-200'
+                : 'border-zinc-800 bg-zinc-900/80 text-zinc-300'
+            }`}
+          >
+            {parseError ? (
+              <div className="space-y-1">
+                <p className="font-semibold text-rose-300">
+                  JSON 語法錯誤（畫布保留最後一次合法狀態）
+                </p>
+                <p className="break-all font-mono text-[11px] text-rose-200">
+                  {parseError}
+                </p>
+              </div>
+            ) : issues.length > 0 ? (
+              <div className="space-y-1.5">
+                <p className="font-semibold text-rose-300">
+                  ZodError 攔截 {issues.length} 項違規（已保護 iframe 畫面）
+                </p>
+                <ul className="space-y-1">
+                  {issues.map((issue, index) => (
+                    <li
+                      key={`${issue.path}-${index}`}
+                      className="rounded bg-rose-950/80 px-2 py-1 font-mono text-[11px] leading-snug text-rose-200 ring-1 ring-rose-500/25"
+                    >
+                      <span className="font-semibold text-rose-300">
+                        {issue.path}
+                      </span>
+                      : <span>{issue.message}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : (
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="inline-flex items-center gap-1.5 text-emerald-300">
+                  <CheckCircle2 className="size-3.5" aria-hidden />
+                  PageDocumentSchema.safeParse() PASSED (0 errors)
+                </span>
+                <span className="font-mono text-zinc-500">
+                  {activeComponents.length} components
+                </span>
+              </div>
+            )}
+          </div>
+        </div>
+      ) : null}
+
+      {/* Tab 2: 唯讀 Code-as-Schema 契約檢視 */}
+      {activeTab === 'schema' ? (
+        <div className="flex min-h-0 flex-1 flex-col">
+          <div className="flex items-center justify-between border-b border-zinc-800 bg-zinc-900/40 px-3.5 py-2 text-[11px] text-zinc-400">
+            <span className="inline-flex items-center gap-1.5">
+              <Lock className="size-3 text-indigo-400" aria-hidden />
+              Read-Only · Source of Truth (src/schemas/)
+            </span>
+            <span className="font-mono text-zinc-300">
+              {selectedComponent ? selectedComponent.type : 'All 8 Components'}
+            </span>
+          </div>
+          <pre className="min-h-0 flex-1 overflow-auto p-3.5 font-mono text-[11px] leading-5 text-zinc-200">
+            {schemaSpecPreview}
+          </pre>
+        </div>
+      ) : null}
+
+      {/* Tab 3: Validation Log 時間線 */}
+      {activeTab === 'logs' ? (
+        <div className="min-h-0 flex-1 overflow-y-auto p-3">
+          {validationLogs.length === 0 ? (
+            <div className="rounded-lg border border-dashed border-zinc-800 p-6 text-center text-xs text-zinc-500">
+              尚未有操作紀錄，編輯 JSON 或插入組件即可檢視校驗軌跡。
+            </div>
+          ) : (
+            <ul className="space-y-2">
+              {validationLogs.map((entry) => (
+                <li
+                  key={entry.id}
+                  className={`rounded-lg border p-2.5 font-mono text-[11px] ${
+                    entry.status === 'blocked'
+                      ? 'border-rose-500/30 bg-rose-950/30 text-rose-200'
+                      : 'border-zinc-800 bg-zinc-900/70 text-zinc-300'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-zinc-100">
+                      {entry.action}
+                    </span>
+                    <span
+                      className={
+                        entry.status === 'blocked'
+                          ? 'text-rose-400'
+                          : 'text-emerald-400'
+                      }
+                    >
+                      {entry.status === 'blocked' ? 'FAILED' : 'PASSED'}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-[10px] text-zinc-500">
+                    {entry.timestamp}
+                  </p>
+                  {entry.patchSummary ? (
+                    <p className="mt-1 text-[11px] text-indigo-300">
+                      {entry.patchSummary}
+                    </p>
+                  ) : null}
+                  {entry.issues.length > 0 ? (
+                    <ul className="mt-1.5 space-y-1">
+                      {entry.issues.map((issue, index) => (
+                        <li
+                          key={`${entry.id}-issue-${index}`}
+                          className="text-rose-300"
+                        >
+                          {issue.path}: {issue.message}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      ) : null}
+    </aside>
+  );
+}
