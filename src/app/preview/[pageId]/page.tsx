@@ -3,7 +3,7 @@ import { notFound } from 'next/navigation';
 import { connection } from 'next/server';
 import { Suspense } from 'react';
 import { AlertCircle } from 'lucide-react';
-import { PageComponentsRenderer } from '@/components/renderer/ComponentRenderer';
+import { PreviewFrameClient } from '@/components/preview/PreviewFrameClient';
 import { getPageById, isStorageError } from '@/lib/storage';
 import { PageIdSchema, SourceModeSchema, type PageDocument } from '@/schemas/page';
 
@@ -78,13 +78,11 @@ async function PreviewContent({ params, searchParams }: PreviewPageProps) {
     sourceMode === 'published' ? page.publishedComponents : page.draftComponents;
 
   return (
-    <main
-      data-preview-page-id={page.id}
-      data-source-mode={sourceMode}
-      className="mx-auto w-full max-w-5xl px-3 py-5 sm:px-6 sm:py-8"
-    >
-      <PageComponentsRenderer components={components} />
-    </main>
+    <PreviewFrameClient
+      pageId={page.id}
+      initialSourceMode={sourceMode}
+      initialComponents={components}
+    />
   );
 }
 
