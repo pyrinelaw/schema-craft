@@ -8,7 +8,9 @@ import {
   ExternalLink,
   Layers,
   Plus,
+  Redo2,
   Sparkles,
+  Undo2,
 } from 'lucide-react';
 import { BrandLogoMark } from '@/components/BrandLogo';
 import {
@@ -16,11 +18,10 @@ import {
   type ValidationLogEntry,
 } from '@/components/studio/JsonInspector';
 import { PreviewCanvas } from '@/components/studio/PreviewCanvas';
+import { usePatchHistory, type PatchHistoryEntry } from '@/hooks/usePatchHistory';
 import {
-  applyValidatedPatch,
   createAddComponentPatch,
   createRemoveComponentPatch,
-  diffDocumentWithPatches,
   type JsonPatchOperation,
   type PatchApplyResult,
 } from '@/lib/patch';
@@ -72,6 +73,22 @@ function createLogEntry(
   };
 }
 
+function createHistoryLogEntry(
+  direction: 'Undo' | 'Redo',
+  entry: PatchHistoryEntry,
+): ValidationLogEntry {
+  const now = new Date();
+  const patches = direction === 'Undo' ? entry.inversePatch : entry.patch;
+  return {
+    id: `${now.getTime()}-${Math.random().toString(36).slice(2, 7)}`,
+    timestamp: now.toLocaleTimeString('en-GB', { hour12: false }),
+    action: `${direction}: ${entry.label}`,
+    status: 'passed',
+    issues: [],
+    patchSummary: formatPatchSummary(patches),
+  };
+}
+
 /**
  * Builder Studio 三欄工作台主殼層：
  * - 左欄：AI Copilot 預留對話區、Quick Component Chips（經 RFC 6902 Patch 插入）與頁面大綱
@@ -79,7 +96,6 @@ function createLogEntry(
  * - 右欄：JsonInspector（整頁／單組件上下文編輯、Zod 錯誤診斷與 Validation Log）
  */
 export function BuilderStudio({ initialPage }: BuilderStudioProps) {
-  const [page, setPage] = useState<PageDocument>(initialPage);
   const [sourceMode, setSourceMode] = useState<SourceMode>('draft');
   const [selectedComponentId, setSelectedComponentId] = useState<string | null>(
     initialPage.draftComponents[0]?.id ?? null,
@@ -90,10 +106,47 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
   >([]);
   const [lastPatchSummary, setLastPatchSummary] = useState<string>('Ready');
 
+  const handleUndoLog = useCallback((entry: PatchHistoryEntry) => {
+    setValidationLogs((prev) =>
+      [createHistoryLogEntry('Undo', entry), ...prev].slice(0, 30),
+    );
+    setLastPatchSummary(`Undo (${formatPatchSummary(entry.inversePatch)})`);
+  }, []);
+
+  const handleRedoLog = useCallback((entry: PatchHistoryEntry) => {
+    setValidationLogs((prev) =>
+      [createHistoryLogEntry('Redo', entry), ...prev].slice(0, 30),
+    );
+    setLastPatchSummary(`Redo (${formatPatchSummary(entry.patch)})`);
+  }, []);
+
+  const {
+    page,
+    revision,
+    canUndo,
+    canRedo,
+    undoCount,
+    redoCount,
+    commitPatch,
+    commitDocument,
+    undo,
+    redo,
+  } = usePatchHistory(initialPage, {
+    enableShortcuts: sourceMode === 'draft',
+    onUndo: handleUndoLog,
+    onRedo: handleRedoLog,
+  });
+
   const activeComponents =
     sourceMode === 'published'
       ? page.publishedComponents
       : page.draftComponents;
+
+  const resolvedSelectedComponentId =
+    selectedComponentId &&
+    activeComponents.some((component) => component.id === selectedComponentId)
+      ? selectedComponentId
+      : null;
 
   const appendLog = useCallback((action: string, result: PatchApplyResult) => {
     const entry = createLogEntry(action, result);
@@ -105,14 +158,11 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
 
   const handleApplyPageDocument = useCallback(
     (candidateDoc: unknown, actionLabel: string): PatchApplyResult => {
-      const result = diffDocumentWithPatches(page, candidateDoc);
+      const result = commitDocument(candidateDoc, actionLabel);
       appendLog(actionLabel, result);
-      if (result.ok) {
-        setPage(result.document);
-      }
       return result;
     },
-    [page, appendLog],
+    [commitDocument, appendLog],
   );
 
   const handleQuickAddComponent = (componentType: ComponentType) => {
@@ -120,12 +170,12 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
     const { component, patch } = createAddComponentPatch(
       page,
       componentType,
-      selectedComponentId,
+      resolvedSelectedComponentId,
     );
-    const result = applyValidatedPatch(page, patch);
-    appendLog(`Add ${componentType} (#${component.id})`, result);
+    const label = `Add ${componentType} (#${component.id})`;
+    const result = commitPatch(patch, label);
+    appendLog(label, result);
     if (result.ok) {
-      setPage(result.document);
       setSelectedComponentId(component.id);
     }
   };
@@ -134,10 +184,10 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
     if (sourceMode !== 'draft') return;
     const patch = createRemoveComponentPatch(page, componentId);
     if (!patch) return;
-    const result = applyValidatedPatch(page, patch);
-    appendLog(`Remove #${componentId}`, result);
+    const label = `Remove #${componentId}`;
+    const result = commitPatch(patch, label);
+    appendLog(label, result);
     if (result.ok) {
-      setPage(result.document);
       const nextFallback = result.document.draftComponents[0]?.id ?? null;
       setSelectedComponentId(nextFallback);
     }
@@ -178,6 +228,45 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <div
+            role="group"
+            aria-label="Patch history controls"
+            className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-zinc-50 p-0.5"
+          >
+            <button
+              type="button"
+              disabled={!canUndo || sourceMode !== 'draft'}
+              onClick={undo}
+              title="Undo (Cmd/Ctrl + Z)"
+              aria-label="Undo"
+              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-zinc-700 transition-colors hover:bg-white hover:text-zinc-950 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <Undo2 className="size-3.5" aria-hidden />
+              <span className="hidden sm:inline">Undo</span>
+              {undoCount > 0 ? (
+                <span className="rounded bg-zinc-200/80 px-1 font-mono text-[10px] text-zinc-700">
+                  {undoCount}
+                </span>
+              ) : null}
+            </button>
+            <button
+              type="button"
+              disabled={!canRedo || sourceMode !== 'draft'}
+              onClick={redo}
+              title="Redo (Cmd/Ctrl + Shift + Z)"
+              aria-label="Redo"
+              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-zinc-700 transition-colors hover:bg-white hover:text-zinc-950 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <Redo2 className="size-3.5" aria-hidden />
+              <span className="hidden sm:inline">Redo</span>
+              {redoCount > 0 ? (
+                <span className="rounded bg-zinc-200/80 px-1 font-mono text-[10px] text-zinc-700">
+                  {redoCount}
+                </span>
+              ) : null}
+            </button>
+          </div>
+
           <div
             role="group"
             aria-label="Source mode"
@@ -320,7 +409,7 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
                   <Layers className="size-3.5" aria-hidden />
                   Component Tree ({activeComponents.length})
                 </h2>
-                {selectedComponentId ? (
+                {resolvedSelectedComponentId ? (
                   <button
                     type="button"
                     onClick={() => setSelectedComponentId(null)}
@@ -338,7 +427,8 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
               ) : (
                 <ul className="space-y-1">
                   {activeComponents.map((component, index) => {
-                    const isSelected = component.id === selectedComponentId;
+                    const isSelected =
+                      component.id === resolvedSelectedComponentId;
                     return (
                       <li key={component.id}>
                         <button
@@ -379,7 +469,7 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
             pageId={page.id}
             sourceMode={sourceMode}
             components={activeComponents}
-            selectedComponentId={selectedComponentId}
+            selectedComponentId={resolvedSelectedComponentId}
             onSelectComponent={setSelectedComponentId}
           />
         </main>
@@ -393,7 +483,8 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
           <JsonInspector
             page={page}
             sourceMode={sourceMode}
-            selectedComponentId={selectedComponentId}
+            selectedComponentId={resolvedSelectedComponentId}
+            historyRevision={revision}
             validationLogs={validationLogs}
             onSelectComponent={setSelectedComponentId}
             onApplyPageDocument={handleApplyPageDocument}

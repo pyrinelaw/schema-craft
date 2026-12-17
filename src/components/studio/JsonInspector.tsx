@@ -34,6 +34,7 @@ type InspectorTab = 'json' | 'schema' | 'logs';
 
 type EditorDraftState = {
   readonly contextKey: string;
+  readonly revision: number;
   readonly baseJson: string;
   readonly syncedJson: string | null;
   readonly text: string;
@@ -45,6 +46,7 @@ export type JsonInspectorProps = {
   readonly page: PageDocument;
   readonly sourceMode: SourceMode;
   readonly selectedComponentId: string | null;
+  readonly historyRevision?: number;
   readonly validationLogs: readonly ValidationLogEntry[];
   readonly onSelectComponent?: (componentId: string | null) => void;
   readonly onApplyPageDocument: (
@@ -64,6 +66,7 @@ export function JsonInspector({
   page,
   sourceMode,
   selectedComponentId,
+  historyRevision = 0,
   validationLogs,
   onSelectComponent,
   onApplyPageDocument,
@@ -103,8 +106,10 @@ export function JsonInspector({
   const activeDraft =
     editorDraft &&
     editorDraft.contextKey === contextKey &&
-    (editorDraft.baseJson === committedJson ||
-      editorDraft.syncedJson === committedJson)
+    editorDraft.revision === historyRevision &&
+    (editorDraft.syncedJson !== null
+      ? editorDraft.syncedJson === committedJson
+      : editorDraft.baseJson === committedJson)
       ? editorDraft
       : null;
 
@@ -158,6 +163,7 @@ export function JsonInspector({
     } catch (error) {
       setEditorDraft({
         contextKey,
+        revision: historyRevision,
         baseJson: committedJson,
         syncedJson: null,
         text: nextText,
@@ -190,6 +196,7 @@ export function JsonInspector({
     if (!result.ok) {
       setEditorDraft({
         contextKey,
+        revision: historyRevision,
         baseJson: committedJson,
         syncedJson: null,
         text: nextText,
@@ -223,8 +230,12 @@ export function JsonInspector({
       onSelectComponent?.(updatedComponent.id);
     }
 
+    const nextRevision =
+      result.patch.length > 0 ? historyRevision + 1 : historyRevision;
+
     setEditorDraft({
       contextKey: nextContextKey,
+      revision: nextRevision,
       baseJson: committedJson,
       syncedJson: nextCommittedJson,
       text: nextText,
