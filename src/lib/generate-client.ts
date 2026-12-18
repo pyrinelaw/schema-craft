@@ -15,11 +15,14 @@ import {
  * - 逐行切分流式封包，所有增量區塊必須經 `GenerateStreamEventSchema.safeParse()` 方可推送至 UI
  */
 
-const DEFAULT_STREAM_TIMEOUT_MS = 65_000;
+const DEFAULT_STREAM_TIMEOUT_MS = 95_000;
 
 export type GenerateStreamCallbacks = {
   readonly onStart?: (event: Extract<GenerateStreamEvent, { type: 'start' }>) => void;
   readonly onPartial?: (event: Extract<GenerateStreamEvent, { type: 'partial' }>) => void;
+  readonly onRepairing?: (
+    event: Extract<GenerateStreamEvent, { type: 'repairing' }>,
+  ) => void;
 };
 
 export type GenerateStreamClientResult =
@@ -143,6 +146,9 @@ export async function streamGeneratePageRequest(
           return null;
         case 'partial':
           callbacks?.onPartial?.(event);
+          return null;
+        case 'repairing':
+          callbacks?.onRepairing?.(event);
           return null;
         case 'done':
           completedEvent = event;

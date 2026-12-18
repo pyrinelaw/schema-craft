@@ -34,6 +34,7 @@ import {
   hasDraftChanges,
   type JsonPatchOperation,
   type PatchApplyResult,
+  type ValidationIssue,
 } from '@/lib/patch';
 import type {
   Component,
@@ -381,6 +382,25 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
               pendingType: event.pendingType,
             }));
           },
+          onRepairing: (event) => {
+            setLastPatchSummary(
+              `Zod Guardrail repairing (${event.attempt}/${event.maxAttempts})...`,
+            );
+            appendLog(`AI Guardrail Intercept (Auto-Repair #${event.attempt})`, {
+              ok: false,
+              stage: 'document-schema',
+              issues: event.issues,
+            });
+            updateAssistantMessage((prev) => ({
+              ...prev,
+              pendingType: undefined,
+              repairState: {
+                attempt: event.attempt,
+                maxAttempts: event.maxAttempts,
+                issues: event.issues,
+              },
+            }));
+          },
         },
         { signal: controller.signal },
       );
@@ -424,17 +444,27 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
             status: 'stopped',
             componentCount: partialComponents.length,
             pendingType: undefined,
+            repairState: undefined,
           }));
           return;
         }
 
         setStreamingPreview(null);
         setIsGenerating(false);
-        setLastPatchSummary('AI generation error');
+        setLastPatchSummary('AI generation blocked by guardrail');
+        if (streamResult.issues && streamResult.issues.length > 0) {
+          appendLog('AI Guardrail Blocked Output', {
+            ok: false,
+            stage: 'document-schema',
+            issues: streamResult.issues,
+          });
+        }
         updateAssistantMessage((prev) => ({
           ...prev,
           status: 'error',
           pendingType: undefined,
+          repairState: undefined,
+          guardrailIssues: streamResult.issues,
           errorCode: streamResult.code,
           errorMessage: streamResult.message,
         }));
@@ -451,10 +481,14 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
         publishedComponents: page.publishedComponents,
       };
 
-      const applyResult = handleApplyPageDocument(
-        generatedDoc,
-        'AI Generate Page',
-      );
+      const actionLabel =
+        event.validationStatus === 'repaired'
+          ? `AI Generate Page (Self-Healed #${event.repairAttempts})`
+          : event.validationStatus === 'partial_fallback'
+            ? `AI Generate Page (Fallback, ${event.droppedCount} skipped)`
+            : 'AI Generate Page';
+
+      const applyResult = handleApplyPageDocument(generatedDoc, actionLabel);
       setStreamingPreview(null);
       setIsGenerating(false);
 
@@ -464,6 +498,8 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
           ...prev,
           status: 'error',
           pendingType: undefined,
+          repairState: undefined,
+          guardrailIssues: applyResult.issues,
           errorCode: 'DOCUMENT_VALIDATION_FAILED',
           errorMessage:
             applyResult.issues[0]?.message ??
@@ -475,11 +511,20 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
       setSelectedComponentId(
         applyResult.document.draftComponents[0]?.id ?? null,
       );
+      const displayIssues: readonly ValidationIssue[] | undefined =
+        event.validationStatus === 'repaired'
+          ? event.repairedFromIssues
+          : event.issues;
+
       updateAssistantMessage((prev) => ({
         ...prev,
         status: 'done',
         componentCount: event.components.length,
         droppedCount: event.droppedCount,
+        validationStatus: event.validationStatus,
+        repairAttempts: event.repairAttempts,
+        repairState: undefined,
+        guardrailIssues: displayIssues,
         ttftMs: event.ttftMs,
         latencyMs: event.latencyMs,
         pendingType: undefined,
@@ -493,6 +538,7 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
       page.status,
       page.updatedAt,
       page.publishedComponents,
+      appendLog,
       handleApplyPageDocument,
     ],
   );

@@ -2,25 +2,30 @@ import { createOpenAI, type OpenAIProvider } from '@ai-sdk/openai';
 import { Output, parsePartialJson, streamText } from 'ai';
 import { connection } from 'next/server';
 import { z } from 'zod';
+import {
+  extractValidatedTitle,
+  parseJsonObjectFromLlmText,
+  runSelfCorrectionLoop,
+  stripMarkdownJsonFence,
+} from '@/lib/ai-guardrail';
 import { jsonError, parseJsonBody } from '@/lib/api-response';
-import { formatZodIssues, type ValidationIssue } from '@/lib/patch';
+import { formatZodIssues } from '@/lib/patch';
 import { buildFullPageSystemPrompt, buildFullPageUserPrompt } from '@/lib/prompts';
 import { resolveStorefrontAssets } from '@/lib/unsplash';
 import {
   GeneratePageRequestSchema,
   type GenerateStreamEvent,
 } from '@/schemas/generate';
-import { ComponentSchema, PageDocumentSchema, type Component } from '@/schemas/page';
+import { ComponentSchema, type Component } from '@/schemas/page';
 
 /**
  * ─────────────────────────────────────────────────────────────
- * POST /api/generate — Streaming 整頁漸進式生成端點
+ * POST /api/generate — Streaming 整頁漸進式生成 + Zod 自愈防線端點
  * ─────────────────────────────────────────────────────────────
  * - 串流生成前先檢索 Unsplash 主題圖片（超時或未配置 Key 自動降級預設圖池）
- * - 使用 Vercel AI SDK (`streamText` + `Output.json()`) 兼容 OpenAI 與 Gemini OpenAI-compat
- * - 邊讀取串流增量並解析 `parsePartialJson`，每當一個完整組件成形並通過 `ComponentSchema.safeParse()`
- *   即立刻透過 NDJSON 推送給前端，實現工作台逐區塊漸進渲染
- * - 若上游 SSE 在吐出任何有效組件前意外 `interrupted` 斷流，自動補償重連 1 次
+ * - 串流階段逐區塊過濾並推送合法組件至前端，實現畫布即時漸進渲染
+ * - 串流結束後將完整輸出交由 `ai-guardrail` 執行 `PageDocumentSchema.safeParse()`，
+ *   失敗時萃取精準 `ZodError` 路徑自動重試修復（最多 2 次）
  */
 
 const DEFAULT_OPENAI_MODEL = 'gpt-4o-mini';
@@ -51,7 +56,7 @@ type StreamAttemptOutcome =
     }
   | {
       readonly kind: 'completed';
-      readonly title: string | undefined;
+      readonly rawTitle: unknown;
       readonly rawComponents: readonly unknown[];
       readonly ttftMs: number | null;
       readonly finishReason: string | undefined;
@@ -88,89 +93,28 @@ function resolveLlmConfig():
   };
 }
 
-function stripMarkdownJsonFence(rawText: string): string {
-  const trimmed = rawText.trimStart();
-  if (!trimmed.startsWith('```')) return rawText;
-  const firstNewlineIndex = trimmed.indexOf('\n');
-  if (firstNewlineIndex < 0) return rawText;
-  const withoutOpenFence = trimmed.slice(firstNewlineIndex + 1);
-  return withoutOpenFence.replace(/\n?```\s*$/, '');
-}
-
-function tryParseCompleteJsonObject(rawText: string): Record<string, unknown> | null {
-  const cleaned = stripMarkdownJsonFence(rawText).trim();
-  const candidates = [cleaned];
-
-  const firstBrace = cleaned.indexOf('{');
-  const lastBrace = cleaned.lastIndexOf('}');
-  if (firstBrace >= 0 && lastBrace > firstBrace) {
-    const sliced = cleaned.slice(firstBrace, lastBrace + 1);
-    if (sliced !== cleaned) {
-      candidates.push(sliced);
-    }
-  }
-
-  for (const candidate of candidates) {
-    try {
-      const parsed: unknown = JSON.parse(candidate);
-      if (isRecord(parsed) && Array.isArray(parsed.components)) {
-        return parsed;
-      }
-    } catch {
-      // 繼續嘗試下一個候選截斷區間
-    }
-  }
-  return null;
-}
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function extractValidatedFinalizedComponents(
+/**
+ * 僅用於串流過程中快速挑選已閉合且合法的區塊先行渲染，絕不取代結尾的全量 Zod 防線。
+ */
+function extractPreviewableComponents(
   rawList: readonly unknown[],
   maxCompleteCount: number,
-): {
-  readonly validComponents: Component[];
-  readonly droppedCount: number;
-  readonly issues: ValidationIssue[];
-} {
+): Component[] {
   const validComponents: Component[] = [];
   const seenIds = new Set<string>();
-  const issues: ValidationIssue[] = [];
-  let droppedCount = 0;
-
   const limit = Math.min(rawList.length, maxCompleteCount);
+
   for (let index = 0; index < limit; index += 1) {
-    const candidate = rawList[index];
-    const parsed = ComponentSchema.safeParse(candidate);
-    if (!parsed.success) {
-      droppedCount += 1;
-      for (const issue of formatZodIssues(parsed.error)) {
-        issues.push({
-          path: `components.${index}.${issue.path}`,
-          message: issue.message,
-          code: issue.code,
-        });
-      }
-      continue;
-    }
-
-    if (seenIds.has(parsed.data.id)) {
-      droppedCount += 1;
-      issues.push({
-        path: `components.${index}.id`,
-        message: `Duplicate component id "${parsed.data.id}" skipped`,
-        code: 'custom',
-      });
-      continue;
-    }
-
+    const parsed = ComponentSchema.safeParse(rawList[index]);
+    if (!parsed.success || seenIds.has(parsed.data.id)) continue;
     seenIds.add(parsed.data.id);
     validComponents.push(parsed.data);
   }
-
-  return { validComponents, droppedCount, issues };
+  return validComponents;
 }
 
 function extractErrorMessage(error: unknown): string {
@@ -181,12 +125,6 @@ function extractErrorMessage(error: unknown): string {
     return error.message;
   }
   return 'Unexpected error while streaming from LLM provider';
-}
-
-function extractTitleCandidate(rootValue: Record<string, unknown>): string | undefined {
-  if (typeof rootValue.title !== 'string') return undefined;
-  const parsedTitle = PageDocumentSchema.shape.title.safeParse(rootValue.title);
-  return parsedTitle.success ? parsedTitle.data : undefined;
 }
 
 async function executeStreamAttempt(options: {
@@ -271,7 +209,8 @@ async function executeStreamAttempt(options: {
     ) {
       latestValidRootValue = partialResult.value;
     }
-    const rawTitle = extractTitleCandidate(partialResult.value);
+
+    const previewTitle = extractValidatedTitle(partialResult.value);
     const rawComponents = Array.isArray(partialResult.value.components)
       ? partialResult.value.components
       : [];
@@ -281,7 +220,7 @@ async function executeStreamAttempt(options: {
         ? rawComponents.length
         : Math.max(0, rawComponents.length - 1);
 
-    const { validComponents } = extractValidatedFinalizedComponents(
+    const validComponents = extractPreviewableComponents(
       rawComponents,
       completeCandidateCount,
     );
@@ -296,12 +235,12 @@ async function executeStreamAttempt(options: {
         : undefined;
 
     const hasNewComponent = validComponents.length > lastEmittedValidCount;
-    const hasTitleUpdate = rawTitle !== undefined && rawTitle !== lastEmittedTitle;
+    const hasTitleUpdate = previewTitle !== undefined && previewTitle !== lastEmittedTitle;
     const hasPendingChange = pendingType !== lastEmittedPendingType;
 
     if (hasNewComponent || hasTitleUpdate || hasPendingChange) {
       lastEmittedValidCount = validComponents.length;
-      if (rawTitle !== undefined) lastEmittedTitle = rawTitle;
+      if (previewTitle !== undefined) lastEmittedTitle = previewTitle;
       lastEmittedPendingType = pendingType;
 
       options.sendEvent({
@@ -318,20 +257,7 @@ async function executeStreamAttempt(options: {
     return { kind: 'aborted' };
   }
 
-  const directParsedRoot = tryParseCompleteJsonObject(accumulatedText);
-  const finalParsed = directParsedRoot
-    ? null
-    : await parsePartialJson(stripMarkdownJsonFence(accumulatedText));
-  const finalRoot =
-    directParsedRoot ??
-    (finalParsed &&
-    (finalParsed.state === 'successful-parse' || finalParsed.state === 'repaired-parse') &&
-    isRecord(finalParsed.value) &&
-    Array.isArray(finalParsed.value.components)
-      ? finalParsed.value
-      : latestValidRootValue);
-
-  if (!finalRoot || !Array.isArray(finalRoot.components)) {
+  if (finishReason === 'interrupted' && accumulatedText.trim().length <= 24) {
     return {
       kind: 'interrupted',
       finishReason,
@@ -340,25 +266,36 @@ async function executeStreamAttempt(options: {
     };
   }
 
-  if (finishReason === 'interrupted' && lastEmittedValidCount <= 0) {
-    const check = extractValidatedFinalizedComponents(
-      finalRoot.components,
-      finalRoot.components.length,
-    );
-    if (check.validComponents.length === 0) {
-      return {
-        kind: 'interrupted',
-        finishReason,
-        textLen: accumulatedText.length,
-        tail: accumulatedText.slice(-300),
-      };
-    }
+  const directParsedRoot = parseJsonObjectFromLlmText(accumulatedText);
+  const finalParsed = directParsedRoot
+    ? null
+    : await parsePartialJson(stripMarkdownJsonFence(accumulatedText));
+  const finalRoot =
+    directParsedRoot ??
+    (finalParsed &&
+    (finalParsed.state === 'successful-parse' || finalParsed.state === 'repaired-parse') &&
+    isRecord(finalParsed.value)
+      ? finalParsed.value
+      : latestValidRootValue);
+
+  if (
+    finishReason === 'interrupted' &&
+    (!finalRoot ||
+      !Array.isArray(finalRoot.components) ||
+      extractPreviewableComponents(finalRoot.components, finalRoot.components.length).length === 0)
+  ) {
+    return {
+      kind: 'interrupted',
+      finishReason,
+      textLen: accumulatedText.length,
+      tail: accumulatedText.slice(-300),
+    };
   }
 
   return {
     kind: 'completed',
-    title: extractTitleCandidate(finalRoot) ?? lastEmittedTitle,
-    rawComponents: finalRoot.components,
+    rawTitle: finalRoot?.title ?? lastEmittedTitle,
+    rawComponents: finalRoot && Array.isArray(finalRoot.components) ? finalRoot.components : [],
     ttftMs,
     finishReason,
     accumulatedText,
@@ -508,50 +445,48 @@ export async function POST(request: Request): Promise<Response> {
           break;
         }
 
-        if (!finalOutcome || finalOutcome.kind === 'interrupted') {
-          const isUpstreamInterrupted =
-            finalOutcome?.kind === 'interrupted' &&
-            finalOutcome.finishReason === 'interrupted';
-
+        if (!finalOutcome || finalOutcome.kind !== 'completed') {
           sendEvent({
             type: 'error',
-            code: isUpstreamInterrupted ? 'LLM_STREAM_INTERRUPTED' : 'INVALID_AI_OUTPUT',
-            message: isUpstreamInterrupted
-              ? 'Upstream AI stream was interrupted before generating components. Please try again.'
-              : 'Model output did not contain a valid components array.',
-          });
-          closeSafely();
-          return;
-        }
-
-        if (finalOutcome.kind !== 'completed') {
-          closeSafely();
-          return;
-        }
-
-        const { validComponents, droppedCount, issues } = extractValidatedFinalizedComponents(
-          finalOutcome.rawComponents,
-          finalOutcome.rawComponents.length,
-        );
-
-        if (droppedCount > 0) {
-          console.warn('[api/generate] dropped invalid components', {
-            model: config.model,
-            finishReason: finalOutcome.finishReason,
-            droppedCount,
-            issues,
-            textLen: finalOutcome.accumulatedText.length,
-            tail: finalOutcome.accumulatedText.slice(-250),
-          });
-        }
-
-        if (validComponents.length === 0) {
-          sendEvent({
-            type: 'error',
-            code: 'NO_VALID_COMPONENTS',
+            code: 'LLM_STREAM_INTERRUPTED',
             message:
-              'Generated components failed Zod schema validation. Please refine your prompt and retry.',
-            issues,
+              'Upstream AI stream was interrupted before generating components. Please try again.',
+          });
+          closeSafely();
+          return;
+        }
+
+        const guardrailResult = await runSelfCorrectionLoop({
+          provider,
+          model: config.model,
+          userPrompt: parsedRequest.data.prompt,
+          pageId: parsedRequest.data.pageId,
+          initialTitle: finalOutcome.rawTitle,
+          initialRawComponents: finalOutcome.rawComponents,
+          initialRawText: finalOutcome.accumulatedText,
+          assets: resolvedAssets,
+          signal: combinedSignal,
+          onRepairing: ({ attempt, maxAttempts, issues }) => {
+            sendEvent({
+              type: 'repairing',
+              attempt,
+              maxAttempts,
+              issues: [...issues],
+            });
+          },
+        });
+
+        if (combinedSignal.aborted) {
+          closeSafely();
+          return;
+        }
+
+        if (!guardrailResult.ok) {
+          sendEvent({
+            type: 'error',
+            code: guardrailResult.code,
+            message: guardrailResult.message,
+            issues: [...guardrailResult.issues],
           });
           closeSafely();
           return;
@@ -559,11 +494,19 @@ export async function POST(request: Request): Promise<Response> {
 
         sendEvent({
           type: 'done',
-          ...(finalOutcome.title ? { title: finalOutcome.title } : {}),
-          components: validComponents,
-          validCount: validComponents.length,
-          droppedCount,
-          ...(issues.length > 0 ? { issues } : {}),
+          ...(guardrailResult.title ? { title: guardrailResult.title } : {}),
+          components: guardrailResult.components,
+          validCount: guardrailResult.components.length,
+          droppedCount: guardrailResult.droppedCount,
+          validationStatus: guardrailResult.validationStatus,
+          repairAttempts: guardrailResult.repairAttempts,
+          ...(guardrailResult.repairedFromIssues &&
+          guardrailResult.repairedFromIssues.length > 0
+            ? { repairedFromIssues: [...guardrailResult.repairedFromIssues] }
+            : {}),
+          ...(guardrailResult.issues.length > 0
+            ? { issues: [...guardrailResult.issues] }
+            : {}),
           ttftMs: finalOutcome.ttftMs,
           latencyMs: Date.now() - startedAtMs,
         });

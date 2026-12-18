@@ -15,6 +15,14 @@ import {
  * 前後端共用此單一契約並強制透過 `safeParse()` 窄化。
  */
 
+export const GUARDRAIL_VALIDATION_STATUSES = [
+  'first_pass',
+  'repaired',
+  'partial_fallback',
+] as const;
+export const GuardrailValidationStatusSchema = z.enum(GUARDRAIL_VALIDATION_STATUSES);
+export type GuardrailValidationStatus = z.infer<typeof GuardrailValidationStatusSchema>;
+
 export const GeneratePageRequestSchema = z.object({
   prompt: z
     .string()
@@ -46,12 +54,22 @@ export const GenerateStreamPartialEventSchema = z.object({
   validCount: z.number().int().nonnegative(),
 });
 
+export const GenerateStreamRepairingEventSchema = z.object({
+  type: z.literal('repairing'),
+  attempt: z.number().int().min(1).max(2),
+  maxAttempts: z.number().int().min(1).max(2),
+  issues: z.array(ValidationIssueSchema),
+});
+
 export const GenerateStreamDoneEventSchema = z.object({
   type: z.literal('done'),
   title: z.string().optional(),
   components: PageComponentsArraySchema.min(1),
   validCount: z.number().int().nonnegative(),
   droppedCount: z.number().int().nonnegative(),
+  validationStatus: GuardrailValidationStatusSchema,
+  repairAttempts: z.number().int().min(0).max(2),
+  repairedFromIssues: z.array(ValidationIssueSchema).optional(),
   issues: z.array(ValidationIssueSchema).optional(),
   ttftMs: z.number().int().nonnegative().nullable(),
   latencyMs: z.number().int().nonnegative(),
@@ -67,6 +85,7 @@ export const GenerateStreamErrorEventSchema = z.object({
 export const GenerateStreamEventSchema = z.discriminatedUnion('type', [
   GenerateStreamStartEventSchema,
   GenerateStreamPartialEventSchema,
+  GenerateStreamRepairingEventSchema,
   GenerateStreamDoneEventSchema,
   GenerateStreamErrorEventSchema,
 ]);

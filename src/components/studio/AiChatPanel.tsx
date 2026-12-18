@@ -7,11 +7,22 @@ import {
   CheckCircle2,
   Loader2,
   Send,
+  ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Square,
   User,
+  Wrench,
 } from 'lucide-react';
+import type { ValidationIssue } from '@/lib/patch';
+import type { GuardrailValidationStatus } from '@/schemas/generate';
 import type { SourceMode } from '@/schemas/page';
+
+export type AiRepairProgress = {
+  readonly attempt: number;
+  readonly maxAttempts: number;
+  readonly issues: readonly ValidationIssue[];
+};
 
 export type AiChatMessage =
   | {
@@ -29,6 +40,10 @@ export type AiChatMessage =
       readonly droppedCount?: number;
       readonly ttftMs?: number | null;
       readonly latencyMs?: number;
+      readonly validationStatus?: GuardrailValidationStatus;
+      readonly repairAttempts?: number;
+      readonly repairState?: AiRepairProgress;
+      readonly guardrailIssues?: readonly ValidationIssue[];
       readonly errorCode?: string;
       readonly errorMessage?: string;
     };
@@ -43,12 +58,18 @@ export type AiChatPanelProps = {
 
 const QUICK_PROMPTS = [
   '生成一個夏季運動鞋促銷活動頁',
-  '打造極簡風格的新品保養頁面',
+  'Create a minimalist skincare new-arrival page',
   '打造黑五限時閃購與領券會場',
 ] as const;
 
 function renderAssistantSummary(message: Extract<AiChatMessage, { role: 'assistant' }>): string {
   if (message.status === 'streaming') {
+    if (message.repairState) {
+      const firstIssue = message.repairState.issues[0];
+      const issueHint = firstIssue ? `（${firstIssue.path}: ${firstIssue.message}）` : '';
+      return `偵測到 ${message.repairState.issues.length} 項結構異常，正觸發第 ${message.repairState.attempt}/${message.repairState.maxAttempts} 次自動自愈修復${issueHint}`;
+    }
+
     const rendered =
       message.componentCount > 0
         ? `${message.componentCount} block${message.componentCount > 1 ? 's' : ''} rendered`
@@ -60,8 +81,8 @@ function renderAssistantSummary(message: Extract<AiChatMessage, { role: 'assista
 
   if (message.status === 'stopped') {
     return message.componentCount > 0
-      ? `Stopped · Kept ${message.componentCount} streamed block${message.componentCount > 1 ? 's' : ''} (Undo ready)`
-      : 'Generation stopped before any block completed';
+      ? `已停止 · 保留 ${message.componentCount} 個合法組件（可一鍵 Undo）`
+      : '已停止生成';
   }
 
   if (message.status === 'error') {
@@ -76,18 +97,65 @@ function renderAssistantSummary(message: Extract<AiChatMessage, { role: 'assista
     timingParts.push(`${(message.latencyMs / 1000).toFixed(1)}s`);
   }
   const timingSuffix = timingParts.length > 0 ? ` · ${timingParts.join(' · ')}` : '';
-  const droppedSuffix =
-    message.droppedCount && message.droppedCount > 0
-      ? ` (${message.droppedCount} invalid skipped)`
-      : '';
+  return `已生成 ${message.componentCount} 個組件${timingSuffix}`;
+}
 
-  return `Generated ${message.componentCount} block${message.componentCount > 1 ? 's' : ''}${droppedSuffix}${timingSuffix}`;
+function renderGuardrailBadge(message: Extract<AiChatMessage, { role: 'assistant' }>) {
+  if (message.status === 'streaming' && message.repairState) {
+    return (
+      <span className="mt-1.5 inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-medium text-amber-800">
+        <Wrench className="size-2.5 shrink-0" aria-hidden />
+        觸發第 {message.repairState.attempt} 次自動自愈修復中
+      </span>
+    );
+  }
+
+  if (message.status === 'done') {
+    if (message.validationStatus === 'first_pass') {
+      return (
+        <span className="mt-1.5 inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700 ring-1 ring-emerald-200">
+          <ShieldCheck className="size-2.5 shrink-0" aria-hidden />
+          已通過 Zod 協議校驗
+        </span>
+      );
+    }
+
+    if (message.validationStatus === 'repaired') {
+      return (
+        <span className="mt-1.5 inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-medium text-indigo-700 ring-1 ring-indigo-200">
+          <Wrench className="size-2.5 shrink-0" aria-hidden />
+          觸發 {message.repairAttempts ?? 1} 次自動自愈修復
+        </span>
+      );
+    }
+
+    if (message.validationStatus === 'partial_fallback') {
+      return (
+        <span className="mt-1.5 inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-800 ring-1 ring-amber-200">
+          <ShieldAlert className="size-2.5 shrink-0" aria-hidden />
+          觸發 {message.repairAttempts ?? 2} 次自動自愈修復（已安全略過{' '}
+          {message.droppedCount ?? 0} 個異常區塊）
+        </span>
+      );
+    }
+  }
+
+  if (message.status === 'error' && message.errorCode === 'GUARDRAIL_VALIDATION_FAILED') {
+    return (
+      <span className="mt-1.5 inline-flex items-center gap-1 rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-medium text-rose-800">
+        <ShieldAlert className="size-2.5 shrink-0" aria-hidden />
+        Zod 防線已攔截異常輸出
+      </span>
+    );
+  }
+
+  return null;
 }
 
 /**
  * 左欄 AI Copilot 生成對話面板：
  * - 接收自然語言需求，透過 `onGenerate` 觸發 Streaming 整頁漸進生成
- * - 即時呈現已推送至畫布的區塊數、TTFT 首字延遲與 Abort 中止控制
+ * - 即時呈現已推送至畫布的區塊數、Zod 校驗與自動自愈修復狀態標籤、TTFT 與 Abort 中止控制
  */
 export function AiChatPanel({
   sourceMode,
@@ -140,12 +208,12 @@ export function AiChatPanel({
           <div className="min-w-0 text-xs leading-relaxed text-zinc-600">
             <p className="font-medium text-zinc-900">Streaming 頁面架構引擎</p>
             <p className="mt-0.5 text-[11px] text-zinc-500">
-              輸入活動主題或風格需求，AI 將依 8 個已註冊組件 Schema 逐區塊即時生成並渲染畫布。
+              輸入活動主題或風格需求，AI 將依 8 個已註冊組件 Schema 逐區塊生成，並由 Zod 防線自動自愈校驗。
             </p>
           </div>
         </div>
       ) : (
-        <div ref={chatScrollRef} className="max-h-56 space-y-2 overflow-y-auto pr-0.5">
+        <div ref={chatScrollRef} className="max-h-60 space-y-2 overflow-y-auto pr-0.5">
           {messages.map((message) => {
             if (message.role === 'user') {
               return (
@@ -163,6 +231,7 @@ export function AiChatPanel({
             const isError = message.status === 'error';
             const isStreaming = message.status === 'streaming';
             const isStopped = message.status === 'stopped';
+            const guardrailBadge = renderGuardrailBadge(message);
 
             return (
               <div key={message.id} className="flex items-start gap-1.5">
@@ -208,6 +277,16 @@ export function AiChatPanel({
                     ) : null}
                   </div>
                   <p className="mt-0.5 break-words">{renderAssistantSummary(message)}</p>
+                  {guardrailBadge}
+                  {message.guardrailIssues && message.guardrailIssues.length > 0 ? (
+                    <ul className="mt-1.5 space-y-0.5 rounded-md bg-zinc-900/5 px-2 py-1 font-mono text-[10px]">
+                      {message.guardrailIssues.slice(0, 3).map((issue, idx) => (
+                        <li key={`${issue.path}-${idx}`} className="truncate">
+                          {issue.path}: {issue.message}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
                 </div>
               </div>
             );
