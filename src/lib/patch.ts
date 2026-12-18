@@ -213,3 +213,19 @@ export function createRemoveComponentPatch(
   if (targetIndex < 0) return null;
   return [{ op: 'remove', path: `/draftComponents/${targetIndex}` }];
 }
+
+/**
+ * 比較兩份頁面文檔的草稿可持久化欄位（title 與 draftComponents）是否存在實質差異。
+ */
+export function hasDraftChanges(
+  persistedDoc: PageDocument,
+  currentDoc: PageDocument,
+): boolean {
+  if (persistedDoc.title !== currentDoc.title) return true;
+  return (
+    compare(
+      { draftComponents: persistedDoc.draftComponents },
+      { draftComponents: currentDoc.draftComponents },
+    ).length > 0
+  );
+}

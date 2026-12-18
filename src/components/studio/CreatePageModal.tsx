@@ -10,7 +10,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { createPageAction } from '@/app/actions';
+import { createPageRequest } from '@/lib/pages-client';
 import { formatZodIssues, type ValidationIssue } from '@/lib/patch';
 import { PageDocumentSchema, type PageDocument } from '@/schemas/page';
 import { getComponentRegistryEntry } from '@/schemas/registry';
@@ -103,6 +103,13 @@ export function CreatePageModal({
   // Submission state
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [serverError, setServerError] = useState<string | null>(null);
+  const submitAbortControllerRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      submitAbortControllerRef.current?.abort();
+    };
+  }, []);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -243,21 +250,28 @@ export function CreatePageModal({
     const targetValidation = mode === 'blank' ? blankValidation : importValidation;
     if (!targetValidation.ok) return;
 
+    submitAbortControllerRef.current?.abort();
+    const controller = new AbortController();
+    submitAbortControllerRef.current = controller;
     setIsSubmitting(true);
     setServerError(null);
 
-    try {
-      const result = await createPageAction(targetValidation.document);
-      if (!result.ok) {
-        setServerError(result.message);
-        setIsSubmitting(false);
-        return;
-      }
-      onCreated(result.page);
-    } catch {
-      setServerError('創建請求失敗，請確認網路與 Redis 連線');
-      setIsSubmitting(false);
+    const result = await createPageRequest(targetValidation.document, {
+      signal: controller.signal,
+    });
+
+    if (submitAbortControllerRef.current === controller) {
+      submitAbortControllerRef.current = null;
     }
+
+    if (!result.ok) {
+      if (result.aborted) return;
+      setServerError(result.message);
+      setIsSubmitting(false);
+      return;
+    }
+
+    onCreated(result.data.page);
   };
 
   const canSubmit =

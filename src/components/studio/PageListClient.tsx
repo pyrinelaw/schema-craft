@@ -2,26 +2,36 @@
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  AlertCircle,
   CheckCircle2,
   Eye,
   FileJson,
   Layers,
+  Loader2,
   Pencil,
   Plus,
+  RotateCcw,
   Search,
   ShieldCheck,
+  Trash2,
+  X,
 } from 'lucide-react';
 import { BrandLogo } from '@/components/BrandLogo';
 import {
   CreatePageModal,
   type CreatePageModalMode,
 } from '@/components/studio/CreatePageModal';
+import { deletePageRequest, resetDemoDataRequest } from '@/lib/pages-client';
 import type { PageDocument, PageStatus } from '@/schemas/page';
 
 type StatusFilter = 'all' | PageStatus;
+
+type PendingConfirmation =
+  | { readonly kind: 'reset-seed' }
+  | { readonly kind: 'delete-page'; readonly page: PageDocument };
 
 export type PageListClientProps = {
   readonly initialPages: readonly PageDocument[];
@@ -48,6 +58,32 @@ export function PageListClient({
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [modalMode, setModalMode] = useState<CreatePageModalMode | null>(null);
+  const [pendingConfirmation, setPendingConfirmation] =
+    useState<PendingConfirmation | null>(null);
+  const [isMutating, setIsMutating] = useState<boolean>(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const actionAbortControllerRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      actionAbortControllerRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!pendingConfirmation) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !isMutating) {
+        setPendingConfirmation(null);
+        setActionError(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [pendingConfirmation, isMutating]);
 
   const counts = useMemo(() => {
     const published = pages.filter((page) => page.status === 'published').length;
@@ -79,6 +115,64 @@ export function PageListClient({
     setPages((prev) => [createdPage, ...prev]);
     setModalMode(null);
     router.push(`/studio/${encodeURIComponent(createdPage.id)}`);
+    router.refresh();
+  };
+
+  const handleCloseConfirmation = () => {
+    if (isMutating) return;
+    setPendingConfirmation(null);
+    setActionError(null);
+  };
+
+  const handleConfirmAction = async () => {
+    if (!pendingConfirmation || isMutating) return;
+
+    actionAbortControllerRef.current?.abort();
+    const controller = new AbortController();
+    actionAbortControllerRef.current = controller;
+    setIsMutating(true);
+    setActionError(null);
+
+    if (pendingConfirmation.kind === 'reset-seed') {
+      const result = await resetDemoDataRequest({ signal: controller.signal });
+      if (actionAbortControllerRef.current === controller) {
+        actionAbortControllerRef.current = null;
+      }
+      if (!result.ok) {
+        if (result.aborted) return;
+        setActionError(result.message);
+        setIsMutating(false);
+        return;
+      }
+
+      setPages(result.data.pages);
+      setStatusFilter('all');
+      setSearchQuery('');
+      setPendingConfirmation(null);
+      setIsMutating(false);
+      setStatusNotice(`Demo data reset (${result.data.count} showcase pages restored).`);
+      router.refresh();
+      return;
+    }
+
+    const targetPage = pendingConfirmation.page;
+    const result = await deletePageRequest(targetPage.id, {
+      signal: controller.signal,
+    });
+    if (actionAbortControllerRef.current === controller) {
+      actionAbortControllerRef.current = null;
+    }
+    if (!result.ok) {
+      if (result.aborted) return;
+      setActionError(result.message);
+      setIsMutating(false);
+      return;
+    }
+
+    setPages((prev) => prev.filter((item) => item.id !== targetPage.id));
+    setPendingConfirmation(null);
+    setIsMutating(false);
+    setStatusNotice(`Deleted "${targetPage.title}" (/${targetPage.id}).`);
     router.refresh();
   };
 
@@ -134,6 +228,17 @@ export function PageListClient({
           <div className="flex flex-wrap items-center gap-2.5">
             <button
               type="button"
+              onClick={() => {
+                setActionError(null);
+                setPendingConfirmation({ kind: 'reset-seed' });
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-2 text-xs font-medium text-zinc-700 shadow-2xs transition-colors hover:border-amber-300 hover:bg-amber-50 hover:text-amber-900"
+            >
+              <RotateCcw className="size-3.5" aria-hidden />
+              Reset Demo Data
+            </button>
+            <button
+              type="button"
               onClick={() => setModalMode('blank')}
               className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3.5 py-2 text-xs font-semibold text-zinc-800 shadow-2xs transition-colors hover:bg-zinc-50"
             >
@@ -150,6 +255,26 @@ export function PageListClient({
             </button>
           </div>
         </div>
+
+        {statusNotice ? (
+          <div
+            role="status"
+            className="mt-4 flex items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-800"
+          >
+            <span className="inline-flex items-center gap-2 font-medium">
+              <CheckCircle2 className="size-4 shrink-0 text-emerald-600" aria-hidden />
+              {statusNotice}
+            </span>
+            <button
+              type="button"
+              onClick={() => setStatusNotice(null)}
+              aria-label="Dismiss notification"
+              className="rounded p-0.5 text-emerald-700 transition-colors hover:bg-emerald-100"
+            >
+              <X className="size-3.5" aria-hidden />
+            </button>
+          </div>
+        ) : null}
 
         {skippedPageIds.length > 0 ? (
           <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-800">
@@ -218,7 +343,7 @@ export function PageListClient({
             </div>
           ) : (
             <div className="overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-2xs">
-              <div className="hidden grid-cols-[minmax(0,1.4fr)_120px_minmax(0,1.6fr)_180px_230px] items-center gap-4 border-b border-zinc-200 bg-zinc-50/80 px-5 py-3 text-[11px] font-semibold tracking-wider text-zinc-500 uppercase lg:grid">
+              <div className="hidden grid-cols-[minmax(0,1.3fr)_110px_minmax(0,1.5fr)_170px_270px] items-center gap-4 border-b border-zinc-200 bg-zinc-50/80 px-5 py-3 text-[11px] font-semibold tracking-wider text-zinc-500 uppercase lg:grid">
                 <span>Name</span>
                 <span>Status</span>
                 <span>Schema &amp; Components</span>
@@ -236,7 +361,7 @@ export function PageListClient({
                     <li
                       key={page.id}
                       data-page-id={page.id}
-                      className="flex flex-col gap-4 px-5 py-4 transition-colors hover:bg-zinc-50/60 lg:grid lg:grid-cols-[minmax(0,1.4fr)_120px_minmax(0,1.6fr)_180px_230px] lg:items-center"
+                      className="flex flex-col gap-4 px-5 py-4 transition-colors hover:bg-zinc-50/60 lg:grid lg:grid-cols-[minmax(0,1.3fr)_110px_minmax(0,1.5fr)_170px_270px] lg:items-center"
                     >
                       {/* 名稱與 Slug */}
                       <div className="min-w-0">
@@ -316,6 +441,18 @@ export function PageListClient({
                           <Eye className="size-3.5" aria-hidden />
                           Preview
                         </Link>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActionError(null);
+                            setPendingConfirmation({ kind: 'delete-page', page });
+                          }}
+                          aria-label={`Delete page ${page.title}`}
+                          title={`Delete ${page.title}`}
+                          className="inline-flex items-center justify-center rounded-lg border border-zinc-200 bg-white p-1.5 text-zinc-500 transition-colors hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600"
+                        >
+                          <Trash2 className="size-3.5" aria-hidden />
+                        </button>
                       </div>
                     </li>
                   );
@@ -347,6 +484,76 @@ export function PageListClient({
           onClose={() => setModalMode(null)}
           onCreated={handlePageCreated}
         />
+      ) : null}
+
+      {pendingConfirmation !== null ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="confirm-page-action-title"
+          onClick={handleCloseConfirmation}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/50 p-4 backdrop-blur-xs"
+        >
+          <div
+            onClick={(event) => event.stopPropagation()}
+            className="w-full max-w-md rounded-2xl border border-zinc-200 bg-white p-6 shadow-xl"
+          >
+            <h2
+              id="confirm-page-action-title"
+              className="text-base font-semibold text-zinc-900"
+            >
+              {pendingConfirmation.kind === 'reset-seed'
+                ? 'Reset Demo Data?'
+                : `Delete "${pendingConfirmation.page.title}"?`}
+            </h2>
+            <p className="mt-2 text-xs leading-relaxed text-zinc-600">
+              {pendingConfirmation.kind === 'reset-seed'
+                ? 'This will restore the default showcase pages in Redis and remove any custom pages or unsaved overrides. This action cannot be undone.'
+                : `Page /${pendingConfirmation.page.id} and its stored draft and published schemas will be permanently removed from Redis.`}
+            </p>
+
+            {actionError ? (
+              <div className="mt-4 flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden />
+                <span>{actionError}</span>
+              </div>
+            ) : null}
+
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={isMutating}
+                onClick={handleCloseConfirmation}
+                className="rounded-lg border border-zinc-200 bg-white px-3.5 py-2 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isMutating}
+                onClick={() => {
+                  void handleConfirmAction();
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold text-white transition-colors disabled:opacity-60 ${
+                  pendingConfirmation.kind === 'delete-page'
+                    ? 'bg-rose-600 hover:bg-rose-700'
+                    : 'bg-amber-600 hover:bg-amber-700'
+                }`}
+              >
+                {isMutating ? (
+                  <>
+                    <Loader2 className="size-3.5 animate-spin" aria-hidden />
+                    Processing...
+                  </>
+                ) : pendingConfirmation.kind === 'reset-seed' ? (
+                  'Reset Demo Data'
+                ) : (
+                  'Delete Page'
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
       ) : null}
     </div>
   );

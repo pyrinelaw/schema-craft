@@ -1,14 +1,18 @@
 'use client';
 
 import Link from 'next/link';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   ArrowLeft,
   Bot,
+  Check,
   ExternalLink,
   Layers,
+  Loader2,
   Plus,
   Redo2,
+  Save,
   Sparkles,
   Undo2,
 } from 'lucide-react';
@@ -19,9 +23,11 @@ import {
 } from '@/components/studio/JsonInspector';
 import { PreviewCanvas } from '@/components/studio/PreviewCanvas';
 import { usePatchHistory, type PatchHistoryEntry } from '@/hooks/usePatchHistory';
+import { savePageDraftRequest } from '@/lib/pages-client';
 import {
   createAddComponentPatch,
   createRemoveComponentPatch,
+  hasDraftChanges,
   type JsonPatchOperation,
   type PatchApplyResult,
 } from '@/lib/patch';
@@ -32,6 +38,12 @@ import {
 } from '@/schemas/registry';
 
 type MobileColumnTab = 'copilot' | 'preview' | 'inspector';
+
+type DraftSaveState =
+  | { readonly status: 'idle' }
+  | { readonly status: 'saving' }
+  | { readonly status: 'saved'; readonly savedTimeLabel: string }
+  | { readonly status: 'error'; readonly message: string };
 
 export type BuilderStudioProps = {
   readonly initialPage: PageDocument;
@@ -105,6 +117,9 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
     readonly ValidationLogEntry[]
   >([]);
   const [lastPatchSummary, setLastPatchSummary] = useState<string>('Ready');
+  const [persistedPage, setPersistedPage] = useState<PageDocument>(initialPage);
+  const [saveState, setSaveState] = useState<DraftSaveState>({ status: 'idle' });
+  const saveAbortControllerRef = useRef<AbortController | null>(null);
 
   const handleUndoLog = useCallback((entry: PatchHistoryEntry) => {
     setValidationLogs((prev) =>
@@ -141,6 +156,83 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
     sourceMode === 'published'
       ? page.publishedComponents
       : page.draftComponents;
+
+  const hasUnsavedChanges = useMemo(
+    () => hasDraftChanges(persistedPage, page),
+    [persistedPage, page],
+  );
+
+  const handleSaveDraft = useCallback(async () => {
+    if (!hasUnsavedChanges) return;
+
+    saveAbortControllerRef.current?.abort();
+    const controller = new AbortController();
+    saveAbortControllerRef.current = controller;
+    setSaveState({ status: 'saving' });
+
+    const result = await savePageDraftRequest(
+      page.id,
+      {
+        id: page.id,
+        title: page.title,
+        draftComponents: page.draftComponents,
+      },
+      { signal: controller.signal },
+    );
+
+    if (saveAbortControllerRef.current === controller) {
+      saveAbortControllerRef.current = null;
+    }
+
+    if (!result.ok) {
+      if (result.aborted) return;
+      setSaveState({ status: 'error', message: result.message });
+      return;
+    }
+
+    setPersistedPage(result.data.page);
+    setSaveState({
+      status: 'saved',
+      savedTimeLabel: new Date(result.data.page.updatedAt).toLocaleTimeString('en-GB', {
+        hour12: false,
+      }),
+    });
+  }, [hasUnsavedChanges, page.id, page.title, page.draftComponents]);
+
+  useEffect(() => {
+    return () => {
+      saveAbortControllerRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!hasUnsavedChanges) return;
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+    };
+  }, [hasUnsavedChanges]);
+
+  useEffect(() => {
+    const handleSaveShortcut = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing) return;
+      const hasModifier = (event.metaKey || event.ctrlKey) && !event.altKey;
+      if (!hasModifier || event.key.toLowerCase() !== 's') return;
+
+      event.preventDefault();
+      if (hasUnsavedChanges && saveState.status !== 'saving') {
+        void handleSaveDraft();
+      }
+    };
+
+    window.addEventListener('keydown', handleSaveShortcut);
+    return () => {
+      window.removeEventListener('keydown', handleSaveShortcut);
+    };
+  }, [hasUnsavedChanges, saveState.status, handleSaveDraft]);
 
   const resolvedSelectedComponentId =
     selectedComponentId &&
@@ -287,6 +379,72 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
                 {mode}
               </button>
             ))}
+          </div>
+
+          <div className="flex items-center gap-2">
+            {saveState.status === 'error' ? (
+              <span
+                role="status"
+                title={saveState.message}
+                className="inline-flex max-w-[200px] items-center gap-1 truncate rounded-md bg-rose-50 px-2 py-1 text-[11px] font-medium text-rose-700 ring-1 ring-rose-200"
+              >
+                <AlertCircle className="size-3 shrink-0" aria-hidden />
+                <span className="truncate">{saveState.message}</span>
+              </span>
+            ) : hasUnsavedChanges ? (
+              <span
+                role="status"
+                className="inline-flex items-center gap-1.5 rounded-md bg-amber-50 px-2 py-1 text-[11px] font-medium text-amber-700 ring-1 ring-amber-200"
+              >
+                <span className="size-1.5 rounded-full bg-amber-500" aria-hidden />
+                Unsaved
+              </span>
+            ) : saveState.status === 'saved' ? (
+              <span
+                role="status"
+                className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-1 text-[11px] font-medium text-emerald-700 ring-1 ring-emerald-200"
+              >
+                <Check className="size-3 shrink-0" aria-hidden />
+                Saved {saveState.savedTimeLabel}
+              </span>
+            ) : (
+              <span
+                role="status"
+                className="hidden items-center gap-1 rounded-md bg-zinc-100 px-2 py-1 text-[11px] font-medium text-zinc-500 sm:inline-flex"
+              >
+                Saved
+              </span>
+            )}
+
+            <button
+              type="button"
+              disabled={!hasUnsavedChanges || saveState.status === 'saving'}
+              onClick={() => {
+                void handleSaveDraft();
+              }}
+              title={
+                hasUnsavedChanges
+                  ? 'Save draft changes to Redis (Cmd/Ctrl + S)'
+                  : 'All draft changes saved'
+              }
+              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                hasUnsavedChanges
+                  ? 'bg-indigo-600 text-white shadow-2xs hover:bg-indigo-700 disabled:cursor-wait disabled:opacity-70'
+                  : 'border border-zinc-200 bg-zinc-50 text-zinc-400 disabled:cursor-not-allowed'
+              }`}
+            >
+              {saveState.status === 'saving' ? (
+                <>
+                  <Loader2 className="size-3.5 animate-spin" aria-hidden />
+                  Saving...
+                </>
+              ) : (
+                <>
+                  <Save className="size-3.5" aria-hidden />
+                  Save Draft
+                </>
+              )}
+            </button>
           </div>
 
           <Link
