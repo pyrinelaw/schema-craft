@@ -1,21 +1,26 @@
-import type { ValidationIssue } from '@/lib/patch';
+import { formatZodIssues, type ValidationIssue } from '@/lib/patch';
 import { ApiErrorResponseSchema } from '@/schemas/api';
 import {
+  GenerateComponentPatchResponseSchema,
   GenerateStreamEventSchema,
+  type GenerateComponentPatchRequest,
+  type GenerateComponentPatchResponse,
   type GeneratePageRequest,
   type GenerateStreamEvent,
 } from '@/schemas/generate';
 
 /**
  * ─────────────────────────────────────────────────────────────
- * AI Page Generation Streaming Client
+ * AI Page Generation & Targeted Patch Client
  * ─────────────────────────────────────────────────────────────
- * 封裝對 `POST /api/generate` 的 NDJSON 串流請求與逐行 Zod 校驗：
- * - 支援外部 `AbortSignal` 主動停止生成與預設 65 秒整體超時保護
- * - 逐行切分流式封包，所有增量區塊必須經 `GenerateStreamEventSchema.safeParse()` 方可推送至 UI
+ * 封裝對 `/api/generate` 與 `/api/generate/patch` 的請求與 Zod 回應校驗：
+ * - 支援外部 `AbortSignal` 主動停止與整體超時保護
+ * - 整頁串流逐行經 `GenerateStreamEventSchema.safeParse()` 校驗
+ * - 單組件靶向補丁回應經 `GenerateComponentPatchResponseSchema.safeParse()` 校驗
  */
 
 const DEFAULT_STREAM_TIMEOUT_MS = 95_000;
+const DEFAULT_PATCH_TIMEOUT_MS = 50_000;
 
 export type GenerateStreamCallbacks = {
   readonly onStart?: (event: Extract<GenerateStreamEvent, { type: 'start' }>) => void;
@@ -25,42 +30,64 @@ export type GenerateStreamCallbacks = {
   ) => void;
 };
 
+export type ApiCallFailure = {
+  readonly ok: false;
+  readonly status: number;
+  readonly message: string;
+  readonly code?: string;
+  readonly issues?: readonly ValidationIssue[];
+  readonly aborted?: boolean;
+};
+
 export type GenerateStreamClientResult =
   | {
       readonly ok: true;
       readonly event: Extract<GenerateStreamEvent, { type: 'done' }>;
     }
+  | ApiCallFailure;
+
+export type GeneratePatchClientResult =
   | {
-      readonly ok: false;
-      readonly status: number;
-      readonly message: string;
-      readonly code?: string;
-      readonly issues?: readonly ValidationIssue[];
-      readonly aborted?: boolean;
-    };
+      readonly ok: true;
+      readonly data: GenerateComponentPatchResponse;
+    }
+  | ApiCallFailure;
 
-export async function streamGeneratePageRequest(
-  payload: GeneratePageRequest,
-  callbacks?: GenerateStreamCallbacks,
-  options?: {
-    readonly signal?: AbortSignal;
-    readonly timeoutMs?: number;
-  },
-): Promise<GenerateStreamClientResult> {
-  const timeoutMs = options?.timeoutMs ?? DEFAULT_STREAM_TIMEOUT_MS;
-  const controller = new AbortController();
-  let timedOut = false;
-
-  const externalSignal = options?.signal;
-  if (externalSignal?.aborted) {
+async function parseErrorResponse(response: Response): Promise<ApiCallFailure> {
+  let rawErrorBody: unknown = null;
+  try {
+    rawErrorBody = await response.json();
+  } catch {
+    rawErrorBody = null;
+  }
+  const parsedError = ApiErrorResponseSchema.safeParse(rawErrorBody);
+  if (parsedError.success) {
     return {
       ok: false,
-      status: 0,
-      message: 'Generation aborted',
-      code: 'REQUEST_ABORTED',
-      aborted: true,
+      status: response.status,
+      message: parsedError.data.error,
+      code: parsedError.data.code,
+      issues: parsedError.data.issues,
     };
   }
+  return {
+    ok: false,
+    status: response.status,
+    message: `Generation request failed with HTTP ${response.status}`,
+    code: 'HTTP_ERROR',
+  };
+}
+
+function createRequestAbortGuard(
+  timeoutMs: number,
+  externalSignal?: AbortSignal,
+): {
+  readonly controller: AbortController;
+  readonly isTimedOut: () => boolean;
+  readonly cleanup: () => void;
+} {
+  const controller = new AbortController();
+  let timedOut = false;
 
   const handleExternalAbort = () => {
     controller.abort();
@@ -72,39 +99,50 @@ export async function streamGeneratePageRequest(
     controller.abort();
   }, timeoutMs);
 
+  return {
+    controller,
+    isTimedOut: () => timedOut,
+    cleanup: () => {
+      clearTimeout(timeoutHandle);
+      externalSignal?.removeEventListener('abort', handleExternalAbort);
+    },
+  };
+}
+
+export async function streamGeneratePageRequest(
+  payload: GeneratePageRequest,
+  callbacks?: GenerateStreamCallbacks,
+  options?: {
+    readonly signal?: AbortSignal;
+    readonly timeoutMs?: number;
+  },
+): Promise<GenerateStreamClientResult> {
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_STREAM_TIMEOUT_MS;
+  const externalSignal = options?.signal;
+
+  if (externalSignal?.aborted) {
+    return {
+      ok: false,
+      status: 0,
+      message: 'Generation aborted',
+      code: 'REQUEST_ABORTED',
+      aborted: true,
+    };
+  }
+
+  const guard = createRequestAbortGuard(timeoutMs, externalSignal);
   let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
 
   try {
     const response = await fetch('/api/generate', {
       method: 'POST',
-      signal: controller.signal,
+      signal: guard.controller.signal,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
 
     if (!response.ok) {
-      let rawErrorBody: unknown = null;
-      try {
-        rawErrorBody = await response.json();
-      } catch {
-        rawErrorBody = null;
-      }
-      const parsedError = ApiErrorResponseSchema.safeParse(rawErrorBody);
-      if (parsedError.success) {
-        return {
-          ok: false,
-          status: response.status,
-          message: parsedError.data.error,
-          code: parsedError.data.code,
-          issues: parsedError.data.issues,
-        };
-      }
-      return {
-        ok: false,
-        status: response.status,
-        message: `Generation request failed with HTTP ${response.status}`,
-        code: 'HTTP_ERROR',
-      };
+      return parseErrorResponse(response);
     }
 
     if (!response.body) {
@@ -213,7 +251,7 @@ export async function streamGeneratePageRequest(
         aborted: true,
       };
     }
-    if (timedOut) {
+    if (guard.isTimedOut()) {
       return {
         ok: false,
         status: 408,
@@ -231,8 +269,7 @@ export async function streamGeneratePageRequest(
       code: 'NETWORK_ERROR',
     };
   } finally {
-    clearTimeout(timeoutHandle);
-    externalSignal?.removeEventListener('abort', handleExternalAbort);
+    guard.cleanup();
     if (reader) {
       try {
         reader.releaseLock();
@@ -240,5 +277,93 @@ export async function streamGeneratePageRequest(
         // Ignore already released lock
       }
     }
+  }
+}
+
+export async function generateComponentPatchRequest(
+  payload: GenerateComponentPatchRequest,
+  options?: {
+    readonly signal?: AbortSignal;
+    readonly timeoutMs?: number;
+  },
+): Promise<GeneratePatchClientResult> {
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_PATCH_TIMEOUT_MS;
+  const externalSignal = options?.signal;
+
+  if (externalSignal?.aborted) {
+    return {
+      ok: false,
+      status: 0,
+      message: 'Component patch aborted',
+      code: 'REQUEST_ABORTED',
+      aborted: true,
+    };
+  }
+
+  const guard = createRequestAbortGuard(timeoutMs, externalSignal);
+
+  try {
+    const response = await fetch('/api/generate/patch', {
+      method: 'POST',
+      signal: guard.controller.signal,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+
+    if (!response.ok) {
+      return parseErrorResponse(response);
+    }
+
+    let rawBody: unknown = null;
+    try {
+      rawBody = await response.json();
+    } catch {
+      rawBody = null;
+    }
+
+    const parsed = GenerateComponentPatchResponseSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      const issues = formatZodIssues(parsed.error);
+      return {
+        ok: false,
+        status: response.status,
+        message: issues[0]
+          ? `Invalid patch response (${issues[0].path}: ${issues[0].message})`
+          : 'Unexpected patch API response format',
+        code: 'INVALID_API_RESPONSE',
+        issues,
+      };
+    }
+
+    return { ok: true, data: parsed.data };
+  } catch (error) {
+    if (externalSignal?.aborted) {
+      return {
+        ok: false,
+        status: 0,
+        message: 'Patch request stopped by user',
+        code: 'REQUEST_ABORTED',
+        aborted: true,
+      };
+    }
+    if (guard.isTimedOut()) {
+      return {
+        ok: false,
+        status: 408,
+        message: `Patch generation timed out after ${Math.round(timeoutMs / 1000)}s`,
+        code: 'REQUEST_TIMEOUT',
+      };
+    }
+    return {
+      ok: false,
+      status: 0,
+      message:
+        error instanceof Error
+          ? error.message
+          : 'Network error while generating component patch',
+      code: 'NETWORK_ERROR',
+    };
+  } finally {
+    guard.cleanup();
   }
 }

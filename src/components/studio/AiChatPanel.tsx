@@ -11,12 +11,20 @@ import {
   ShieldCheck,
   Sparkles,
   Square,
+  Target,
   User,
   Wrench,
+  X,
 } from 'lucide-react';
 import type { ValidationIssue } from '@/lib/patch';
 import type { GuardrailValidationStatus } from '@/schemas/generate';
-import type { SourceMode } from '@/schemas/page';
+import type { ComponentType, SourceMode } from '@/schemas/page';
+
+export type SelectedPatchTarget = {
+  readonly id: string;
+  readonly type: ComponentType;
+  readonly index: number;
+};
 
 export type AiRepairProgress = {
   readonly attempt: number;
@@ -34,6 +42,10 @@ export type AiChatMessage =
       readonly id: string;
       readonly role: 'assistant';
       readonly status: 'streaming' | 'done' | 'stopped' | 'error';
+      readonly mode?: 'page' | 'patch';
+      readonly targetLabel?: string;
+      readonly patchOpCount?: number;
+      readonly patchSummary?: string;
       readonly model?: string;
       readonly componentCount: number;
       readonly pendingType?: string;
@@ -52,17 +64,49 @@ export type AiChatPanelProps = {
   readonly sourceMode: SourceMode;
   readonly isGenerating: boolean;
   readonly messages: readonly AiChatMessage[];
+  readonly selectedTarget?: SelectedPatchTarget | null;
   readonly onGenerate: (prompt: string) => void;
   readonly onStop: () => void;
+  readonly onClearSelection?: () => void;
 };
 
-const QUICK_PROMPTS = [
+const QUICK_PAGE_PROMPTS = [
   '生成一個夏季運動鞋促銷活動頁',
   'Create a minimalist skincare new-arrival page',
   '打造黑五限時閃購與領券會場',
 ] as const;
 
+const QUICK_PATCH_PROMPTS = [
+  '把主標題改為雙十一預售，按鈕改為立即預約',
+  '優化副標題文案，讓促銷賣點更簡潔有力',
+  '換成更具週末閃購氛圍的配色與視覺主題',
+] as const;
+
 function renderAssistantSummary(message: Extract<AiChatMessage, { role: 'assistant' }>): string {
+  if (message.mode === 'patch') {
+    if (message.status === 'streaming') {
+      if (message.repairState) {
+        const firstIssue = message.repairState.issues[0];
+        const issueHint = firstIssue ? `（${firstIssue.path}: ${firstIssue.message}）` : '';
+        return `偵測到 ${message.repairState.issues.length} 項補丁異常，正觸發第 ${message.repairState.attempt}/${message.repairState.maxAttempts} 次自動自愈修復${issueHint}`;
+      }
+      return `正在生成 ${message.targetLabel ?? '目標組件'} 的 JSON Patch 增量補丁...`;
+    }
+
+    if (message.status === 'stopped') {
+      return `已取消 ${message.targetLabel ?? '組件'} 的局部 Patch 操作`;
+    }
+
+    if (message.status === 'error') {
+      return message.errorMessage ?? 'Single-component patch failed';
+    }
+
+    const opCount = message.patchOpCount ?? 1;
+    const timingSuffix =
+      message.latencyMs != null ? ` · ${(message.latencyMs / 1000).toFixed(1)}s` : '';
+    return `已透過 JSON Patch（${opCount} 項增量操作）精準更新 ${message.targetLabel ?? '組件'}${timingSuffix}`;
+  }
+
   if (message.status === 'streaming') {
     if (message.repairState) {
       const firstIssue = message.repairState.issues[0];
@@ -161,12 +205,16 @@ export function AiChatPanel({
   sourceMode,
   isGenerating,
   messages,
+  selectedTarget = null,
   onGenerate,
   onStop,
+  onClearSelection,
 }: AiChatPanelProps) {
   const [promptInput, setPromptInput] = useState<string>('');
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
   const isDraftMode = sourceMode === 'draft';
+  const activeTarget = isDraftMode ? selectedTarget : null;
+  const quickPrompts = activeTarget ? QUICK_PATCH_PROMPTS : QUICK_PAGE_PROMPTS;
   const trimmedPrompt = promptInput.trim();
   const canSubmit = isDraftMode && !isGenerating && trimmedPrompt.length >= 2;
 
@@ -199,6 +247,46 @@ export function AiChatPanel({
       aria-label="AI Page Generator"
       className="flex flex-col gap-3 rounded-xl border border-zinc-200 bg-zinc-50/80 p-3"
     >
+      {/* 靶向模式指示條：鎖定單組件時切換為 JSON Patch 模式 */}
+      {isDraftMode ? (
+        activeTarget ? (
+          <div
+            role="status"
+            className="flex items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50/90 px-2.5 py-1.5 text-[11px] text-indigo-900"
+          >
+            <div className="flex min-w-0 items-center gap-1.5">
+              <Target className="size-3.5 shrink-0 text-indigo-600" aria-hidden />
+              <span className="truncate font-medium">
+                正在局部修改：{activeTarget.type}
+              </span>
+              <span className="shrink-0 font-mono text-[10px] text-indigo-600">
+                #{activeTarget.id}
+              </span>
+            </div>
+            {onClearSelection ? (
+              <button
+                type="button"
+                disabled={isGenerating}
+                onClick={onClearSelection}
+                className="inline-flex shrink-0 items-center gap-0.5 rounded bg-white/90 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 ring-1 ring-indigo-200 transition-colors hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <X className="size-2.5" aria-hidden />
+                整頁模式
+              </button>
+            ) : null}
+          </div>
+        ) : (
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-zinc-200/80 bg-white/80 px-2.5 py-1 text-[10px] text-zinc-500">
+            <span>整頁生成模式</span>
+            <span className="truncate text-zinc-400">點選畫布組件可靶向 Patch</span>
+          </div>
+        )
+      ) : (
+        <div className="rounded-lg border border-amber-200 bg-amber-50/80 px-2.5 py-1 text-[10px] text-amber-800">
+          Published 唯讀模式 · 切回 Draft 可生成或局部修改
+        </div>
+      )}
+
       {/* 初始引導或對話歷史 */}
       {messages.length === 0 ? (
         <div className="flex items-start gap-2.5">
@@ -277,6 +365,11 @@ export function AiChatPanel({
                     ) : null}
                   </div>
                   <p className="mt-0.5 break-words">{renderAssistantSummary(message)}</p>
+                  {message.patchSummary && message.status === 'done' ? (
+                    <p className="mt-1 truncate rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[10px] text-zinc-600">
+                      {message.patchSummary}
+                    </p>
+                  ) : null}
                   {guardrailBadge}
                   {message.guardrailIssues && message.guardrailIssues.length > 0 ? (
                     <ul className="mt-1.5 space-y-0.5 rounded-md bg-zinc-900/5 px-2 py-1 font-mono text-[10px]">
@@ -296,9 +389,11 @@ export function AiChatPanel({
 
       {/* 快捷範例提示 */}
       <div className="space-y-1">
-        <span className="block text-[10px] font-medium text-zinc-400">Try a prompt</span>
+        <span className="block text-[10px] font-medium text-zinc-400">
+          {activeTarget ? `Try patching ${activeTarget.type}` : 'Try a prompt'}
+        </span>
         <div className="flex flex-wrap gap-1">
-          {QUICK_PROMPTS.map((preset) => (
+          {quickPrompts.map((preset) => (
             <button
               key={preset}
               type="button"
@@ -322,16 +417,24 @@ export function AiChatPanel({
           onChange={(event) => setPromptInput(event.target.value)}
           onKeyDown={handleKeyDown}
           placeholder={
-            isDraftMode
-              ? 'Describe the storefront page to stream...'
-              : 'Switch to Draft mode to generate...'
+            !isDraftMode
+              ? 'Switch to Draft mode to generate...'
+              : activeTarget
+                ? `輸入針對 ${activeTarget.type} 的局部修改指令...`
+                : 'Describe the storefront page to stream...'
           }
           className="w-full resize-none rounded-lg border border-zinc-200 bg-white px-2.5 py-2 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-indigo-500 focus:outline-none disabled:cursor-not-allowed disabled:bg-zinc-100"
         />
 
         <div className="flex items-center justify-between gap-2">
           <span className="truncate text-[10px] text-zinc-400">
-            {isGenerating ? 'Streaming into canvas...' : 'Enter to generate · Single-step Undo'}
+            {isGenerating
+              ? activeTarget
+                ? 'Applying JSON Patch...'
+                : 'Streaming into canvas...'
+              : activeTarget
+                ? 'Enter 局部 Patch · 支援一鍵 Undo'
+                : 'Enter to generate · Single-step Undo'}
           </span>
 
           {isGenerating ? (
@@ -350,7 +453,7 @@ export function AiChatPanel({
               className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-zinc-900 px-2.5 py-1.5 text-[11px] font-semibold text-white transition-colors hover:bg-indigo-600 disabled:cursor-not-allowed disabled:opacity-45"
             >
               <Sparkles className="size-3" aria-hidden />
-              <span>Generate</span>
+              <span>{activeTarget ? 'Patch' : 'Generate'}</span>
               <Send className="size-2.5" aria-hidden />
             </button>
           )}

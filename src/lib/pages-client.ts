@@ -8,6 +8,7 @@ import {
   SinglePageResponseSchema,
   type DeletePageResponse,
   type ListPagesResponse,
+  type PublishPageRequest,
   type SaveDraftRequest,
   type SeedPagesResponse,
   type SinglePageResponse,
@@ -212,6 +213,22 @@ export function resetDemoDataRequest(
     '/api/pages/seed',
     { method: 'POST' },
     SeedPagesResponseSchema,
+    options,
+  );
+}
+
+export function publishPageRequest(
+  pageId: string,
+  payload?: PublishPageRequest,
+  options?: ApiRequestOptions,
+): Promise<ApiClientResult<SinglePageResponse>> {
+  return requestJson(
+    `/api/pages/${encodeURIComponent(pageId)}/publish`,
+    {
+      method: 'POST',
+      ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
+    },
+    SinglePageResponseSchema,
     options,
   );
 }

@@ -36,6 +36,13 @@ export const SaveDraftRequestSchema = z.object({
 });
 export type SaveDraftRequest = z.infer<typeof SaveDraftRequestSchema>;
 
+export const PublishPageRequestSchema = z.object({
+  id: PageIdSchema.optional(),
+  title: PageDocumentSchema.shape.title,
+  draftComponents: PageComponentsArraySchema,
+});
+export type PublishPageRequest = z.infer<typeof PublishPageRequestSchema>;
+
 export const ListPagesResponseSchema = z.object({
   pages: z.array(PageDocumentSchema),
   total: z.number().int().nonnegative(),

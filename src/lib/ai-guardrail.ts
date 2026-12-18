@@ -1,10 +1,24 @@
 import type { OpenAIProvider } from '@ai-sdk/openai';
 import { generateText, NoObjectGeneratedError, Output, parsePartialJson } from 'ai';
-import { formatZodIssues, type ValidationIssue } from '@/lib/patch';
-import { buildFullPageSystemPrompt } from '@/lib/prompts';
+import {
+  applyValidatedPatch,
+  formatZodIssues,
+  JsonPatchArraySchema,
+  type JsonPatchOperation,
+  type ValidationIssue,
+} from '@/lib/patch';
+import {
+  buildComponentPatchSystemPrompt,
+  buildFullPageSystemPrompt,
+} from '@/lib/prompts';
 import type { ResolvedStorefrontAssets } from '@/lib/unsplash';
 import type { GuardrailValidationStatus } from '@/schemas/generate';
-import { ComponentSchema, PageDocumentSchema, type Component } from '@/schemas/page';
+import {
+  ComponentSchema,
+  PageDocumentSchema,
+  type Component,
+  type PageDocument,
+} from '@/schemas/page';
 
 /**
  * ─────────────────────────────────────────────────────────────
@@ -532,6 +546,340 @@ export async function runSelfCorrectionLoop(options: {
     code: 'GUARDRAIL_VALIDATION_FAILED',
     message:
       '經 2 次自動自愈修復仍未通過 Zod 協議校驗，已安全攔截本次異常輸出，請微調需求重試。',
+    repairAttempts: executor ? MAX_REPAIR_ATTEMPTS : 0,
+    issues: currentIssues,
+  };
+}
+
+// ─── 單組件靶向 JSON Patch 寫入防線與自愈修復 ────────────────
+
+export type ScopedPatchValidationResult =
+  | { readonly ok: true; readonly patch: JsonPatchOperation[] }
+  | { readonly ok: false; readonly issues: readonly ValidationIssue[] };
+
+export type ComponentPatchGuardrailResult =
+  | {
+      readonly ok: true;
+      readonly patch: JsonPatchOperation[];
+      readonly repairAttempts: number;
+      readonly repairedFromIssues?: readonly ValidationIssue[];
+    }
+  | {
+      readonly ok: false;
+      readonly code: 'GUARDRAIL_PATCH_FAILED';
+      readonly message: string;
+      readonly repairAttempts: number;
+      readonly issues: readonly ValidationIssue[];
+    };
+
+function isPathWithinComponentProps(pointer: string, targetIndex: number): boolean {
+  const propsPrefix = `/draftComponents/${targetIndex}/props`;
+  return pointer === propsPrefix || pointer.startsWith(`${propsPrefix}/`);
+}
+
+function buildIsolatedPatchSandboxDocument(
+  targetIndex: number,
+  targetComponent: Component,
+): PageDocument {
+  const draftComponents: Component[] = [];
+  for (let i = 0; i < targetIndex; i += 1) {
+    let spacerId = `__patch_slot_${i}`;
+    while (spacerId === targetComponent.id) {
+      spacerId = `${spacerId}_x`;
+    }
+    draftComponents.push({
+      id: spacerId,
+      type: 'RichText',
+      props: {
+        eyebrow: '',
+        title: 'Placeholder',
+        body: '',
+        textAlign: 'center',
+        primaryCtaText: '',
+        primaryCtaHref: '#',
+        secondaryCtaText: '',
+        secondaryCtaHref: '#',
+      },
+    });
+  }
+  draftComponents.push(targetComponent);
+
+  return {
+    id: 'component-patch-sandbox',
+    title: 'Component Patch Sandbox',
+    status: 'draft',
+    updatedAt: new Date().toISOString(),
+    draftComponents,
+    publishedComponents: [],
+  };
+}
+
+/**
+ * 校驗單組件 RFC 6902 Patch：
+ * 1. 補丁格式必須通過 `JsonPatchArraySchema` 且至少包含 1 筆操作
+ * 2. 所有 `path` / `from` 必須嚴格落在 `/draftComponents/<targetIndex>/props` 內，禁止越權改寫兄弟組件或 `id`/`type`
+ * 3. 在隔離沙盒文檔上通過 `applyValidatedPatch()` 試算，確保補丁應用後 100% 符合 `PageDocumentSchema`
+ */
+export function validateScopedComponentPatch(options: {
+  readonly targetIndex: number;
+  readonly targetComponent: Component;
+  readonly rawPatch: unknown;
+}): ScopedPatchValidationResult {
+  const parsedPatch = JsonPatchArraySchema.safeParse(options.rawPatch);
+  if (!parsedPatch.success) {
+    return {
+      ok: false,
+      issues: formatZodIssues(parsedPatch.error),
+    };
+  }
+
+  if (parsedPatch.data.length === 0) {
+    return {
+      ok: false,
+      issues: [
+        {
+          path: 'patch',
+          message: 'Patch array must contain at least 1 RFC 6902 operation',
+          code: 'too_small',
+        },
+      ],
+    };
+  }
+
+  const scopeIssues: ValidationIssue[] = [];
+  parsedPatch.data.forEach((operation, index) => {
+    if (!isPathWithinComponentProps(operation.path, options.targetIndex)) {
+      scopeIssues.push({
+        path: `patch.${index}.path`,
+        message: `Path "${operation.path}" must stay inside "/draftComponents/${options.targetIndex}/props"`,
+        code: 'custom',
+      });
+    }
+    if (
+      (operation.op === 'move' || operation.op === 'copy') &&
+      !isPathWithinComponentProps(operation.from, options.targetIndex)
+    ) {
+      scopeIssues.push({
+        path: `patch.${index}.from`,
+        message: `Source path "${operation.from}" must stay inside "/draftComponents/${options.targetIndex}/props"`,
+        code: 'custom',
+      });
+    }
+  });
+
+  if (scopeIssues.length > 0) {
+    return { ok: false, issues: scopeIssues };
+  }
+
+  const sandboxDoc = buildIsolatedPatchSandboxDocument(
+    options.targetIndex,
+    options.targetComponent,
+  );
+  const dryRun = applyValidatedPatch(sandboxDoc, parsedPatch.data);
+  if (!dryRun.ok) {
+    return { ok: false, issues: dryRun.issues };
+  }
+
+  const patchedComponent = dryRun.document.draftComponents[options.targetIndex];
+  if (
+    dryRun.document.draftComponents.length !== sandboxDoc.draftComponents.length ||
+    !patchedComponent ||
+    patchedComponent.id !== options.targetComponent.id ||
+    patchedComponent.type !== options.targetComponent.type
+  ) {
+    return {
+      ok: false,
+      issues: [
+        {
+          path: 'patch',
+          message: 'Patch altered protected component structure, id, or type',
+          code: 'custom',
+        },
+      ],
+    };
+  }
+
+  return { ok: true, patch: parsedPatch.data };
+}
+
+export function extractPatchPayloadFromLlmText(rawText: string): {
+  readonly rawPatch: unknown;
+  readonly rawContainer: unknown;
+} {
+  const cleaned = stripMarkdownJsonFence(rawText).trim();
+  const rootObj = parseJsonObjectFromLlmText(cleaned);
+  if (rootObj) {
+    return {
+      rawPatch: 'patch' in rootObj ? rootObj.patch : rootObj,
+      rawContainer: rootObj,
+    };
+  }
+
+  try {
+    const direct: unknown = JSON.parse(cleaned);
+    return { rawPatch: direct, rawContainer: direct };
+  } catch {
+    return { rawPatch: null, rawContainer: { rawText: cleaned.slice(0, MAX_BROKEN_JSON_CHARS) } };
+  }
+}
+
+function buildComponentPatchRepairPrompt(options: {
+  readonly userPrompt: string;
+  readonly targetIndex: number;
+  readonly targetComponent: Component;
+  readonly brokenOutput: unknown;
+  readonly issues: readonly ValidationIssue[];
+  readonly attempt: number;
+}): string {
+  const issueLines = options.issues
+    .slice(0, MAX_DIAGNOSTIC_ISSUES)
+    .map((issue, idx) => `${idx + 1}. Path \`${issue.path}\`: ${issue.message}`)
+    .join('\n');
+
+  const serializedBroken = JSON.stringify(options.brokenOutput, null, 2);
+  const clippedBroken =
+    serializedBroken.length > MAX_BROKEN_JSON_CHARS
+      ? `${serializedBroken.slice(0, MAX_BROKEN_JSON_CHARS)}\n... (truncated)`
+      : serializedBroken;
+
+  return [
+    `Modification Request: ${options.userPrompt}`,
+    `Target Component at /draftComponents/${options.targetIndex}:`,
+    JSON.stringify(options.targetComponent, null, 2),
+    '',
+    `Patch Self-Correction Attempt #${options.attempt} of ${MAX_REPAIR_ATTEMPTS}:`,
+    'Your previous RFC 6902 patch failed Zod / sandbox validation with these exact errors:',
+    issueLines,
+    '',
+    'Previous invalid patch JSON:',
+    clippedBroken,
+    '',
+    'Repair Instructions:',
+    `1. Ensure EVERY operation \`path\` (and \`from\` if move/copy) starts with "/draftComponents/${options.targetIndex}/props".`,
+    '2. Ensure numeric fields use JSON numbers, array indices are valid, and all field constraints pass.',
+    '3. Return ONLY `{ "patch": [ ... ] }` with valid RFC 6902 operations.',
+  ].join('\n');
+}
+
+export async function runComponentPatchSelfCorrectionLoop(options: {
+  readonly provider?: OpenAIProvider;
+  readonly model?: string;
+  readonly userPrompt: string;
+  readonly targetIndex: number;
+  readonly targetComponent: Component;
+  readonly initialRawPatch: unknown;
+  readonly initialBrokenContainer?: unknown;
+  readonly assets?: ResolvedStorefrontAssets;
+  readonly signal: AbortSignal;
+  readonly patchRepairExecutor?: GuardrailRepairExecutor;
+}): Promise<ComponentPatchGuardrailResult> {
+  const initialValidation = validateScopedComponentPatch({
+    targetIndex: options.targetIndex,
+    targetComponent: options.targetComponent,
+    rawPatch: options.initialRawPatch,
+  });
+
+  if (initialValidation.ok) {
+    return {
+      ok: true,
+      patch: initialValidation.patch,
+      repairAttempts: 0,
+    };
+  }
+
+  const initialIssues = initialValidation.issues;
+  const executor =
+    options.patchRepairExecutor ??
+    (options.provider && options.model
+      ? createDefaultRepairExecutor({ provider: options.provider, model: options.model })
+      : null);
+
+  let currentBroken: unknown =
+    options.initialBrokenContainer ?? { patch: options.initialRawPatch };
+  let currentIssues = initialIssues;
+
+  if (executor) {
+    const systemPrompt = buildComponentPatchSystemPrompt({
+      componentType: options.targetComponent.type,
+      targetIndex: options.targetIndex,
+      assets: options.assets,
+    });
+
+    for (let attempt = 1; attempt <= MAX_REPAIR_ATTEMPTS; attempt += 1) {
+      if (options.signal.aborted) {
+        return {
+          ok: false,
+          code: 'GUARDRAIL_PATCH_FAILED',
+          message: 'Component patch generation aborted.',
+          repairAttempts: attempt - 1,
+          issues: currentIssues,
+        };
+      }
+
+      const repairPrompt = buildComponentPatchRepairPrompt({
+        userPrompt: options.userPrompt,
+        targetIndex: options.targetIndex,
+        targetComponent: options.targetComponent,
+        brokenOutput: currentBroken,
+        issues: currentIssues,
+        attempt,
+      });
+
+      let rawRepairText: string;
+      try {
+        rawRepairText = await executor({
+          systemPrompt,
+          repairPrompt,
+          signal: options.signal,
+        });
+      } catch (error) {
+        if (options.signal.aborted) {
+          return {
+            ok: false,
+            code: 'GUARDRAIL_PATCH_FAILED',
+            message: 'Component patch generation aborted.',
+            repairAttempts: attempt,
+            issues: currentIssues,
+          };
+        }
+        currentIssues = [
+          {
+            path: '(repair)',
+            message: error instanceof Error ? error.message : 'Patch repair request failed',
+            code: 'repair_error',
+          },
+          ...currentIssues,
+        ];
+        continue;
+      }
+
+      const extracted = extractPatchPayloadFromLlmText(rawRepairText);
+      currentBroken = extracted.rawContainer;
+
+      const repairValidation = validateScopedComponentPatch({
+        targetIndex: options.targetIndex,
+        targetComponent: options.targetComponent,
+        rawPatch: extracted.rawPatch,
+      });
+
+      if (repairValidation.ok) {
+        return {
+          ok: true,
+          patch: repairValidation.patch,
+          repairAttempts: attempt,
+          repairedFromIssues: initialIssues,
+        };
+      }
+
+      currentIssues = repairValidation.issues;
+    }
+  }
+
+  return {
+    ok: false,
+    code: 'GUARDRAIL_PATCH_FAILED',
+    message:
+      '經 2 次自愈修復後單組件 JSON Patch 仍未通過沙盒校驗，已安全攔截（原組件未變動）。',
     repairAttempts: executor ? MAX_REPAIR_ATTEMPTS : 0,
     issues: currentIssues,
   };

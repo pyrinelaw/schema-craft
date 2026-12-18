@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { JsonPatchArraySchema } from '@/lib/patch';
 import { ValidationIssueSchema } from '@/schemas/api';
 import {
   ComponentSchema,
@@ -91,3 +92,30 @@ export const GenerateStreamEventSchema = z.discriminatedUnion('type', [
 ]);
 
 export type GenerateStreamEvent = z.infer<typeof GenerateStreamEventSchema>;
+
+export const GenerateComponentPatchRequestSchema = z.object({
+  prompt: z
+    .string()
+    .trim()
+    .min(2, 'Prompt must be at least 2 characters')
+    .max(1000, 'Prompt cannot exceed 1000 characters'),
+  targetIndex: z.number().int().nonnegative().max(29),
+  component: ComponentSchema,
+});
+export type GenerateComponentPatchRequest = z.infer<
+  typeof GenerateComponentPatchRequestSchema
+>;
+
+export const GenerateComponentPatchResponseSchema = z.object({
+  model: z.string(),
+  componentId: z.string(),
+  componentType: z.string(),
+  targetIndex: z.number().int().nonnegative(),
+  patch: JsonPatchArraySchema.min(1),
+  repairAttempts: z.number().int().min(0).max(2),
+  repairedFromIssues: z.array(ValidationIssueSchema).optional(),
+  latencyMs: z.number().int().nonnegative(),
+});
+export type GenerateComponentPatchResponse = z.infer<
+  typeof GenerateComponentPatchResponseSchema
+>;

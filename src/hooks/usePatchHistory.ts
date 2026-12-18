@@ -36,7 +36,13 @@ export type PatchHistoryAction =
     }
   | { readonly type: 'UNDO' }
   | { readonly type: 'REDO' }
-  | { readonly type: 'RESET'; readonly nextDocument: PageDocument };
+  | { readonly type: 'RESET'; readonly nextDocument: PageDocument }
+  | {
+      readonly type: 'SYNC_PUBLISHED';
+      readonly status: PageDocument['status'];
+      readonly publishedComponents: PageDocument['publishedComponents'];
+      readonly updatedAt: PageDocument['updatedAt'];
+    };
 
 export function createInitialPatchHistoryState(
   initialDocument: PageDocument,
@@ -126,6 +132,18 @@ export function patchHistoryReducer(
         past: [],
         future: [],
         revision: state.revision + 1,
+      };
+    }
+
+    case 'SYNC_PUBLISHED': {
+      return {
+        ...state,
+        present: {
+          ...state.present,
+          status: action.status,
+          publishedComponents: action.publishedComponents,
+          updatedAt: action.updatedAt,
+        },
       };
     }
 
@@ -222,6 +240,15 @@ export function usePatchHistory(
     dispatch({ type: 'RESET', nextDocument });
   }, []);
 
+  const syncPublishedSnapshot = useCallback((publishedPage: PageDocument) => {
+    dispatch({
+      type: 'SYNC_PUBLISHED',
+      status: publishedPage.status,
+      publishedComponents: publishedPage.publishedComponents,
+      updatedAt: publishedPage.updatedAt,
+    });
+  }, []);
+
   useEffect(() => {
     if (!enableShortcuts) return;
 
@@ -270,5 +297,6 @@ export function usePatchHistory(
     undo,
     redo,
     reset,
+    syncPublishedSnapshot,
   };
 }

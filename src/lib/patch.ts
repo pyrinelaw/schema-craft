@@ -229,3 +229,16 @@ export function hasDraftChanges(
     ).length > 0
   );
 }
+
+/**
+ * 比較當前頁面草稿與線上發布快照是否存在尚未發布的差異。
+ */
+export function hasUnpublishedChanges(doc: PageDocument): boolean {
+  if (doc.status !== 'published') return true;
+  return (
+    compare(
+      { components: doc.publishedComponents },
+      { components: doc.draftComponents },
+    ).length > 0
+  );
+}

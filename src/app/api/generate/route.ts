@@ -1,7 +1,6 @@
-import { createOpenAI, type OpenAIProvider } from '@ai-sdk/openai';
+import type { OpenAIProvider } from '@ai-sdk/openai';
 import { Output, parsePartialJson, streamText } from 'ai';
 import { connection } from 'next/server';
-import { z } from 'zod';
 import {
   extractValidatedTitle,
   parseJsonObjectFromLlmText,
@@ -9,6 +8,10 @@ import {
   stripMarkdownJsonFence,
 } from '@/lib/ai-guardrail';
 import { jsonError, parseJsonBody } from '@/lib/api-response';
+import {
+  createConfiguredOpenAIProvider,
+  resolveLlmConfig,
+} from '@/lib/llm-config';
 import { formatZodIssues } from '@/lib/patch';
 import { buildFullPageSystemPrompt, buildFullPageUserPrompt } from '@/lib/prompts';
 import { resolveStorefrontAssets } from '@/lib/unsplash';
@@ -28,22 +31,9 @@ import { ComponentSchema, type Component } from '@/schemas/page';
  *   失敗時萃取精準 `ZodError` 路徑自動重試修復（最多 2 次）
  */
 
-const DEFAULT_OPENAI_MODEL = 'gpt-4o-mini';
 const STREAM_TIMEOUT_MS = 60_000;
 const FIRST_CHUNK_TIMEOUT_MS = 25_000;
 const MAX_INTERRUPTED_RECOVERY_ATTEMPTS = 1;
-
-const LlmEnvSchema = z.object({
-  OPENAI_API_KEY: z.string().trim().min(1),
-  OPENAI_BASE_URL: z.url().optional(),
-  OPENAI_MODEL: z.string().trim().min(1).optional(),
-});
-
-type ResolvedLlmConfig = {
-  readonly apiKey: string;
-  readonly baseURL?: string;
-  readonly model: string;
-};
 
 type StreamAttemptOutcome =
   | { readonly kind: 'aborted' }
@@ -62,36 +52,6 @@ type StreamAttemptOutcome =
       readonly finishReason: string | undefined;
       readonly accumulatedText: string;
     };
-
-function resolveLlmConfig():
-  | { readonly ok: true; readonly config: ResolvedLlmConfig }
-  | { readonly ok: false; readonly message: string } {
-  const rawBaseUrl = process.env.OPENAI_BASE_URL?.trim();
-  const rawModel = process.env.OPENAI_MODEL?.trim();
-
-  const parsed = LlmEnvSchema.safeParse({
-    OPENAI_API_KEY: process.env.OPENAI_API_KEY,
-    OPENAI_BASE_URL: rawBaseUrl ? rawBaseUrl : undefined,
-    OPENAI_MODEL: rawModel ? rawModel : undefined,
-  });
-
-  if (!parsed.success) {
-    return {
-      ok: false,
-      message:
-        'OPENAI_API_KEY is missing or invalid. Please configure it in .env (or Vercel Environment Variables).',
-    };
-  }
-
-  return {
-    ok: true,
-    config: {
-      apiKey: parsed.data.OPENAI_API_KEY,
-      baseURL: parsed.data.OPENAI_BASE_URL,
-      model: parsed.data.OPENAI_MODEL ?? DEFAULT_OPENAI_MODEL,
-    },
-  };
-}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -324,10 +284,7 @@ export async function POST(request: Request): Promise<Response> {
   }
 
   const { config } = envConfig;
-  const provider = createOpenAI({
-    apiKey: config.apiKey,
-    ...(config.baseURL ? { baseURL: config.baseURL } : {}),
-  });
+  const provider = createConfiguredOpenAIProvider(config);
 
   const startedAtMs = Date.now();
   const encoder = new TextEncoder();

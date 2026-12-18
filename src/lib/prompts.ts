@@ -5,6 +5,7 @@ import {
   type ResolvedStorefrontAssets,
 } from '@/lib/unsplash';
 import { DEFAULT_ENDS_AT } from '@/schemas/components/shared';
+import type { Component, ComponentType } from '@/schemas/page';
 import {
   COMPONENT_REGISTRY,
   REGISTERED_COMPONENT_TYPES,
@@ -44,18 +45,22 @@ function sanitizeJsonSchemaForPrompt(node: unknown): unknown {
   return cleaned;
 }
 
+function serializeSingleComponentSpec(type: ComponentType): string {
+  const entry = COMPONENT_REGISTRY[type];
+  const compactPropsSchema = sanitizeJsonSchemaForPrompt(
+    z.toJSONSchema(entry.propsSchema),
+  );
+  return [
+    `### ${entry.displayName} (type="${entry.type}")`,
+    `Purpose: ${entry.description}`,
+    `props schema: ${JSON.stringify(compactPropsSchema)}`,
+  ].join('\n');
+}
+
 function serializeComponentCatalogForPrompt(): string {
-  return REGISTERED_COMPONENT_TYPES.map((type) => {
-    const entry = COMPONENT_REGISTRY[type];
-    const compactPropsSchema = sanitizeJsonSchemaForPrompt(
-      z.toJSONSchema(entry.propsSchema),
-    );
-    return [
-      `### ${entry.displayName} (type="${entry.type}")`,
-      `Purpose: ${entry.description}`,
-      `props schema: ${JSON.stringify(compactPropsSchema)}`,
-    ].join('\n');
-  }).join('\n\n');
+  return REGISTERED_COMPONENT_TYPES.map((type) =>
+    serializeSingleComponentSpec(type),
+  ).join('\n\n');
 }
 
 function formatImageAssetList(candidates: readonly PromptImageCandidate[]): string {
@@ -112,5 +117,57 @@ export function buildFullPageUserPrompt(input: {
   return [
     `${contextLine}User Request: ${input.prompt}`,
     'Output a complete 4 to 6 component campaign page (`Banner`, `CategoryNav`/`CouponList`, `FlashSale`/`CountdownTimer`, `ProductGrid`, and `FeatureHighlights`) inside `{ "title": "...", "components": [...] }`. Verify all enum icons and field max lengths strictly match the schemas.',
+  ].join('\n');
+}
+
+export function buildComponentPatchSystemPrompt(options: {
+  readonly componentType: ComponentType;
+  readonly targetIndex: number;
+  readonly assets?: ResolvedStorefrontAssets;
+}): string {
+  const componentSpec = serializeSingleComponentSpec(options.componentType);
+  const propsBasePath = `/draftComponents/${options.targetIndex}/props`;
+
+  const assetLines =
+    options.assets && options.assets.source === 'unsplash'
+      ? [
+          `Optional live Unsplash image candidates for "${options.assets.query}" (use only if the request asks to change images):`,
+          options.componentType === 'Banner'
+            ? formatImageAssetList(options.assets.bannerImages)
+            : formatImageAssetList(options.assets.productImages),
+        ]
+      : [];
+
+  return [
+    'You are SchemaCraft AI, a precision RFC 6902 JSON Patch generator for a single storefront component.',
+    'Respond ONLY with a valid JSON object matching: { "patch": Array<{ "op": "replace" | "add" | "remove" | "move" | "copy" | "test", "path": string, "value"?: unknown, "from"?: string }> }.',
+    '',
+    '## Target Path Sandbox Rules (MUST OBEY 100%)',
+    `1. ONLY target fields inside \`${propsBasePath}/...\` (for example \`${propsBasePath}/title\` or \`${propsBasePath}/items/0/price\`).`,
+    `2. NEVER modify component \`id\`, \`type\`, root \`title\`, \`status\`, \`publishedComponents\`, or any other \`/draftComponents/<otherIndex>\` element.`,
+    '3. Keep the patch minimal: emit ONLY operations for fields requested by the user.',
+    `4. When updating \`endsAt\`, use valid ISO 8601 UTC datetime (e.g. "${DEFAULT_ENDS_AT}") or \`null\` where allowed.`,
+    '5. Strictly satisfy `compareAtPrice > price`, valid `http(s)://` imageUrl, valid `ActionHrefSchema` links, enums, and string max lengths.',
+    '6. Preserve existing item `id` values unless adding a brand-new item with a unique `/^[a-zA-Z0-9_-]+$/` id.',
+    ...assetLines,
+    '',
+    '## Target Component Props Schema',
+    componentSpec,
+  ].join('\n');
+}
+
+export function buildComponentPatchUserPrompt(options: {
+  readonly prompt: string;
+  readonly targetIndex: number;
+  readonly component: Component;
+}): string {
+  const propsBasePath = `/draftComponents/${options.targetIndex}/props`;
+
+  return [
+    `Target Component Path: /draftComponents/${options.targetIndex}`,
+    `Current Component JSON:\n${JSON.stringify(options.component, null, 2)}`,
+    '',
+    `Modification Request: ${options.prompt}`,
+    `Return ONLY { "patch": [ ... ] } where every operation "path" starts with "${propsBasePath}".`,
   ].join('\n');
 }
