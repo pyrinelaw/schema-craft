@@ -24,6 +24,13 @@ export const GUARDRAIL_VALIDATION_STATUSES = [
 export const GuardrailValidationStatusSchema = z.enum(GUARDRAIL_VALIDATION_STATUSES);
 export type GuardrailValidationStatus = z.infer<typeof GuardrailValidationStatusSchema>;
 
+export const TokenUsageSchema = z.object({
+  inputTokens: z.number().int().nonnegative(),
+  outputTokens: z.number().int().nonnegative(),
+  totalTokens: z.number().int().nonnegative(),
+});
+export type TokenUsage = z.infer<typeof TokenUsageSchema>;
+
 export const GeneratePageRequestSchema = z.object({
   prompt: z
     .string()
@@ -74,6 +81,7 @@ export const GenerateStreamDoneEventSchema = z.object({
   issues: z.array(ValidationIssueSchema).optional(),
   ttftMs: z.number().int().nonnegative().nullable(),
   latencyMs: z.number().int().nonnegative(),
+  usage: TokenUsageSchema.optional(),
 });
 
 export const GenerateStreamErrorEventSchema = z.object({
@@ -115,6 +123,7 @@ export const GenerateComponentPatchResponseSchema = z.object({
   repairAttempts: z.number().int().min(0).max(2),
   repairedFromIssues: z.array(ValidationIssueSchema).optional(),
   latencyMs: z.number().int().nonnegative(),
+  usage: TokenUsageSchema.optional(),
 });
 export type GenerateComponentPatchResponse = z.infer<
   typeof GenerateComponentPatchResponseSchema

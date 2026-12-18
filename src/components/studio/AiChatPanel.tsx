@@ -17,7 +17,10 @@ import {
   X,
 } from 'lucide-react';
 import type { ValidationIssue } from '@/lib/patch';
-import type { GuardrailValidationStatus } from '@/schemas/generate';
+import type {
+  GuardrailValidationStatus,
+  TokenUsage,
+} from '@/schemas/generate';
 import type { ComponentType, SourceMode } from '@/schemas/page';
 
 export type SelectedPatchTarget = {
@@ -52,6 +55,7 @@ export type AiChatMessage =
       readonly droppedCount?: number;
       readonly ttftMs?: number | null;
       readonly latencyMs?: number;
+      readonly usage?: TokenUsage;
       readonly validationStatus?: GuardrailValidationStatus;
       readonly repairAttempts?: number;
       readonly repairState?: AiRepairProgress;
@@ -147,7 +151,7 @@ function renderAssistantSummary(message: Extract<AiChatMessage, { role: 'assista
 function renderGuardrailBadge(message: Extract<AiChatMessage, { role: 'assistant' }>) {
   if (message.status === 'streaming' && message.repairState) {
     return (
-      <span className="mt-1.5 inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-medium text-amber-800">
+      <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-medium text-amber-800">
         <Wrench className="size-2.5 shrink-0" aria-hidden />
         觸發第 {message.repairState.attempt} 次自動自愈修復中
       </span>
@@ -157,7 +161,7 @@ function renderGuardrailBadge(message: Extract<AiChatMessage, { role: 'assistant
   if (message.status === 'done') {
     if (message.validationStatus === 'first_pass') {
       return (
-        <span className="mt-1.5 inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700 ring-1 ring-emerald-200">
+        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700 ring-1 ring-emerald-200">
           <ShieldCheck className="size-2.5 shrink-0" aria-hidden />
           已通過 Zod 協議校驗
         </span>
@@ -166,7 +170,7 @@ function renderGuardrailBadge(message: Extract<AiChatMessage, { role: 'assistant
 
     if (message.validationStatus === 'repaired') {
       return (
-        <span className="mt-1.5 inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-medium text-indigo-700 ring-1 ring-indigo-200">
+        <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-medium text-indigo-700 ring-1 ring-indigo-200">
           <Wrench className="size-2.5 shrink-0" aria-hidden />
           觸發 {message.repairAttempts ?? 1} 次自動自愈修復
         </span>
@@ -175,7 +179,7 @@ function renderGuardrailBadge(message: Extract<AiChatMessage, { role: 'assistant
 
     if (message.validationStatus === 'partial_fallback') {
       return (
-        <span className="mt-1.5 inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-800 ring-1 ring-amber-200">
+        <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-800 ring-1 ring-amber-200">
           <ShieldAlert className="size-2.5 shrink-0" aria-hidden />
           觸發 {message.repairAttempts ?? 2} 次自動自愈修復（已安全略過{' '}
           {message.droppedCount ?? 0} 個異常區塊）
@@ -186,7 +190,7 @@ function renderGuardrailBadge(message: Extract<AiChatMessage, { role: 'assistant
 
   if (message.status === 'error' && message.errorCode === 'GUARDRAIL_VALIDATION_FAILED') {
     return (
-      <span className="mt-1.5 inline-flex items-center gap-1 rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-medium text-rose-800">
+      <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-medium text-rose-800">
         <ShieldAlert className="size-2.5 shrink-0" aria-hidden />
         Zod 防線已攔截異常輸出
       </span>
@@ -194,6 +198,22 @@ function renderGuardrailBadge(message: Extract<AiChatMessage, { role: 'assistant
   }
 
   return null;
+}
+
+function renderTokenUsageBadge(message: Extract<AiChatMessage, { role: 'assistant' }>) {
+  if (message.status !== 'done' || !message.usage) {
+    return null;
+  }
+
+  const { inputTokens, outputTokens, totalTokens } = message.usage;
+  return (
+    <span
+      title={`Input: ${inputTokens.toLocaleString()} · Output: ${outputTokens.toLocaleString()} · Total: ${totalTokens.toLocaleString()} tokens`}
+      className="inline-flex items-center gap-1 rounded-full bg-zinc-100 px-2 py-0.5 font-mono text-[10px] text-zinc-600 ring-1 ring-zinc-200"
+    >
+      {totalTokens.toLocaleString()} tokens
+    </span>
+  );
 }
 
 /**
@@ -320,6 +340,7 @@ export function AiChatPanel({
             const isStreaming = message.status === 'streaming';
             const isStopped = message.status === 'stopped';
             const guardrailBadge = renderGuardrailBadge(message);
+            const tokenUsageBadge = renderTokenUsageBadge(message);
 
             return (
               <div key={message.id} className="flex items-start gap-1.5">
@@ -370,7 +391,12 @@ export function AiChatPanel({
                       {message.patchSummary}
                     </p>
                   ) : null}
-                  {guardrailBadge}
+                  {guardrailBadge || tokenUsageBadge ? (
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                      {guardrailBadge}
+                      {tokenUsageBadge}
+                    </div>
+                  ) : null}
                   {message.guardrailIssues && message.guardrailIssues.length > 0 ? (
                     <ul className="mt-1.5 space-y-0.5 rounded-md bg-zinc-900/5 px-2 py-1 font-mono text-[10px]">
                       {message.guardrailIssues.slice(0, 3).map((issue, idx) => (

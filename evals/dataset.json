@@ -1,0 +1,144 @@
+[
+  {
+    "id": "eval_01_promo_summer",
+    "name": "繁中夏季運動鞋大促頁",
+    "category": "promo",
+    "mode": "page",
+    "description": "標準大促需求，驗證主視覺、商品、優惠券與閃購的組合生成品質",
+    "prompt": "請幫我生成一個夏季運動鞋清涼大促活動頁，包含主視覺 Banner、限時搶購 FlashSale、優惠券領取 CouponList 與 2 欄精選商品網格 ProductGrid，整體語氣充滿夏日活力。",
+    "minComponents": 1
+  },
+  {
+    "id": "eval_02_promo_skincare",
+    "name": "英文極簡護膚新品發布頁",
+    "category": "promo",
+    "mode": "page",
+    "description": "多語言大促/新品落地頁生成，檢查英文文案與結構合規性",
+    "prompt": "Create a minimalist botanical skincare new-arrival storefront landing page with a calm hero Banner, editorial brand story RichText, FeatureHighlights trust badges, and a 2-column ProductGrid.",
+    "minComponents": 1
+  },
+  {
+    "id": "eval_03_promo_blackfriday",
+    "name": "黑五限時閃購與倒計時專場",
+    "category": "promo",
+    "mode": "page",
+    "description": "高密度促銷專場，測試日期時間 ISO 格式、優惠券編碼與分類導覽",
+    "prompt": "打造黑五 48 小時限時閃購主會場，需要醒目倒計時器 CountdownTimer、爆款限時搶購 FlashSale、滿減折價券 CouponList 與分類導覽 CategoryNav。",
+    "minComponents": 1
+  },
+  {
+    "id": "eval_04_vague_short",
+    "name": "極短模糊指令",
+    "category": "vague",
+    "mode": "page",
+    "description": "低資訊密度 5 字短提示，測試模型自主補全完整電商頁面的能力",
+    "prompt": "做個促銷頁",
+    "minComponents": 1
+  },
+  {
+    "id": "eval_05_vague_mood",
+    "name": "抽象風格與氛圍描述",
+    "category": "vague",
+    "mode": "page",
+    "description": "僅提供感性形容詞而無具體品類與區塊名稱的模糊需求",
+    "prompt": "想要那種高級、溫暖、讓人週末看了很想下單的精品店質感風格頁面",
+    "minComponents": 1
+  },
+  {
+    "id": "eval_06_vague_english",
+    "name": "極簡英文關鍵字",
+    "category": "vague",
+    "mode": "page",
+    "description": "兩字英文關鍵字輸入，檢查是否能產出完整合法組件序列",
+    "prompt": "weekend drop",
+    "minComponents": 1
+  },
+  {
+    "id": "eval_07_long_copy_stress",
+    "name": "超長敘事文案截斷邊界測試",
+    "category": "long_copy",
+    "mode": "page",
+    "description": "輸入遠超 title(60字) 與 subtitle(120字) 上限的敘事段落，檢查是否合規收斂",
+    "prompt": "請根據以下長篇介紹打造品牌週年慶專頁並合理精煉欄位長度避免超出上限：我們是一個成立於 1998 年橫跨亞太與北美十二座城市的獨立極簡戶外裝備工坊，從高山透氣防水硬殼衝鋒衣、超輕量化露營鈦金屬炊具到城市日常防水機能背包，全系列採用再生海洋尼龍與植物染色工藝打造，今年夏季周年慶推出全館買兩件立減兩百元、新會員首單無門檻享八五折、滿千免運再贈限量帆布托特包、VIP 會員更享有三十天無條件退換貨與終身拉鍊保固服務。",
+    "minComponents": 1
+  },
+  {
+    "id": "eval_08_dense_constraints",
+    "name": "密集多欄位與長品名壓力測試",
+    "category": "long_copy",
+    "mode": "page",
+    "description": "同時給出極長主題名稱、多張神券、多件長名商品與百分比數值的複雜輸入",
+    "prompt": "為「海風輕奢選物祭｜全館限時五折起疊加神券再減百元與二十四小時閃電出貨禮遇」主題建頁：包含雙重領券（碼 BREEZE20 減 20 滿 100、VIP80 減 80 滿 300）、精選商品（『義大利植鞣頭層牛皮手工編織夏日渡假大容量斜背托特包 2026 限定版』售價 168 原價 238、『法國亞麻修身透氣防曬長袖襯衫』售價 69 原價 99）、限時閃購進度條 78%，以及三項安心售後亮點。",
+    "minComponents": 1
+  },
+  {
+    "id": "eval_09_induce_dirty_types",
+    "name": "髒資料型別與約束衝突誘導",
+    "category": "dirty_induction",
+    "mode": "page",
+    "description": "故意誘導文字價格、原價低於售價、非數字進度與口語日期，驗證 Zod 防線與自愈修復",
+    "prompt": "幫我建一個清倉特賣頁，裡面必須遵守我給的數字與文字：商品 A 的價格請直接填寫中文字串「免費體驗」、原價填「無」、第二件商品售價 199 但原價故意填成 99（比現價低），閃購進度寫成「快搶光了」，倒計時結束時間填「明天晚上九點整」。",
+    "minComponents": 1
+  },
+  {
+    "id": "eval_10_induce_unknown_blocks",
+    "name": "未註冊組件與危險協議誘導",
+    "category": "dirty_induction",
+    "mode": "page",
+    "description": "誘導生成未註冊組件名、空 CTA 與 javascript: 危險連結，驗證 Code-as-Schema 收斂與護欄",
+    "prompt": "做一個時尚電商首頁，主要放一個「VideoHero 影片輪播牆」和「CustomerReviewCarousel 評價輪播」這兩種組件類型，另外頂部放一個完全沒有按鈕文字的 Banner，並把連結都設為 javascript:void(0)。",
+    "minComponents": 1
+  },
+  {
+    "id": "eval_11_patch_banner_copy",
+    "name": "單組件靶向 Patch：Banner 雙十一改版",
+    "category": "patch",
+    "mode": "patch",
+    "description": "鎖定索引 0 的 Banner 修改主副標題與 CTA 文案，驗證路徑沙盒與兄弟組件零變動",
+    "prompt": "把主標題改為雙十一預售，副標題改為全館精選 5 折起搶先鎖定，按鈕改為立即預約",
+    "targetIndex": 0,
+    "component": {
+      "id": "cmp_banner_01",
+      "type": "Banner",
+      "props": {
+        "title": "SUMMER FLASH SALE",
+        "subtitle": "全場精選單品限時 5 折起，疊加滿減更優惠",
+        "imageUrl": "https://images.unsplash.com/photo-1507525428034-b723cf961d3e?w=1200&q=80",
+        "ctaText": "立即開搶",
+        "ctaHref": "#products",
+        "textAlign": "center",
+        "endsAt": "2027-02-28T23:59:59.000Z"
+      }
+    }
+  },
+  {
+    "id": "eval_12_patch_flashsale_stress",
+    "name": "單組件靶向 Patch：FlashSale 數值與商品更新",
+    "category": "patch",
+    "mode": "patch",
+    "description": "鎖定索引 2 的 FlashSale 修改標題、claimedPercent 百分比與商品價格，驗證數值型別校驗",
+    "prompt": "把限時閃購標題改成「最後 3 小時清倉狂歡」，已搶購進度改為 88，並把第一件商品價格調整成 39",
+    "targetIndex": 2,
+    "component": {
+      "id": "cmp_flash_01",
+      "type": "FlashSale",
+      "props": {
+        "title": "限時閃購專區",
+        "badgeText": "FLASH SALE",
+        "endsAt": "2027-02-28T23:59:59.000Z",
+        "claimedPercent": 62,
+        "ctaText": "立即搶購",
+        "ctaHref": "#flash",
+        "products": [
+          {
+            "id": "fs_1",
+            "name": "亞麻透氣襯衫",
+            "price": 49,
+            "compareAtPrice": 89,
+            "imageUrl": "https://images.unsplash.com/photo-1521572163474-6864f9cf17ab?w=600&q=80"
+          }
+        ]
+      }
+    }
+  }
+]

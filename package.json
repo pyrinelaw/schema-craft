@@ -8,6 +8,7 @@
     "start": "next start",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
+    "eval": "tsx evals/run-eval.ts",
     "prepare": "husky"
   },
   "dependencies": {
@@ -32,6 +33,7 @@
     "eslint-config-next": "16.5.1",
     "husky": "^9.1.7",
     "tailwindcss": "4.3.3",
+    "tsx": "^4.23.16",
     "typescript": "^5"
   },
   "packageManager": "yarn@1.22.22"

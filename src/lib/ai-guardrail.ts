@@ -1,5 +1,11 @@
 import type { OpenAIProvider } from '@ai-sdk/openai';
-import { generateText, NoObjectGeneratedError, Output, parsePartialJson } from 'ai';
+import {
+  generateText,
+  type LanguageModelUsage,
+  NoObjectGeneratedError,
+  Output,
+  parsePartialJson,
+} from 'ai';
 import {
   applyValidatedPatch,
   formatZodIssues,
@@ -12,7 +18,10 @@ import {
   buildFullPageSystemPrompt,
 } from '@/lib/prompts';
 import type { ResolvedStorefrontAssets } from '@/lib/unsplash';
-import type { GuardrailValidationStatus } from '@/schemas/generate';
+import type {
+  GuardrailValidationStatus,
+  TokenUsage,
+} from '@/schemas/generate';
 import {
   ComponentSchema,
   PageDocumentSchema,
@@ -53,11 +62,18 @@ export type ValidSubsetResult = {
   readonly issues: readonly ValidationIssue[];
 };
 
+export type GuardrailRepairOutput =
+  | string
+  | {
+      readonly text: string;
+      readonly usage?: TokenUsage;
+    };
+
 export type GuardrailRepairExecutor = (options: {
   readonly systemPrompt: string;
   readonly repairPrompt: string;
   readonly signal: AbortSignal;
-}) => Promise<string>;
+}) => Promise<GuardrailRepairOutput>;
 
 export type GuardrailLoopSuccess = {
   readonly ok: true;
@@ -68,6 +84,7 @@ export type GuardrailLoopSuccess = {
   readonly droppedCount: number;
   readonly issues: readonly ValidationIssue[];
   readonly repairedFromIssues?: readonly ValidationIssue[];
+  readonly usage?: TokenUsage;
 };
 
 export type GuardrailLoopFailure = {
@@ -76,9 +93,60 @@ export type GuardrailLoopFailure = {
   readonly message: string;
   readonly repairAttempts: number;
   readonly issues: readonly ValidationIssue[];
+  readonly usage?: TokenUsage;
 };
 
 export type GuardrailLoopResult = GuardrailLoopSuccess | GuardrailLoopFailure;
+
+export function normalizeTokenUsage(
+  rawUsage?: LanguageModelUsage | TokenUsage | null,
+): TokenUsage | undefined {
+  if (!rawUsage) return undefined;
+  const inputTokens =
+    typeof rawUsage.inputTokens === 'number' && Number.isFinite(rawUsage.inputTokens)
+      ? Math.max(0, Math.round(rawUsage.inputTokens))
+      : 0;
+  const outputTokens =
+    typeof rawUsage.outputTokens === 'number' && Number.isFinite(rawUsage.outputTokens)
+      ? Math.max(0, Math.round(rawUsage.outputTokens))
+      : 0;
+  const totalTokens =
+    typeof rawUsage.totalTokens === 'number' && Number.isFinite(rawUsage.totalTokens)
+      ? Math.max(0, Math.round(rawUsage.totalTokens))
+      : inputTokens + outputTokens;
+
+  if (inputTokens === 0 && outputTokens === 0 && totalTokens === 0) {
+    return undefined;
+  }
+
+  return { inputTokens, outputTokens, totalTokens };
+}
+
+export function sumTokenUsages(
+  ...usages: ReadonlyArray<TokenUsage | undefined>
+): TokenUsage | undefined {
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let totalTokens = 0;
+  let hasAny = false;
+
+  for (const usage of usages) {
+    if (!usage) continue;
+    hasAny = true;
+    inputTokens += usage.inputTokens;
+    outputTokens += usage.outputTokens;
+    totalTokens += usage.totalTokens;
+  }
+
+  return hasAny ? { inputTokens, outputTokens, totalTokens } : undefined;
+}
+
+function normalizeRepairOutput(output: GuardrailRepairOutput): {
+  readonly text: string;
+  readonly usage?: TokenUsage;
+} {
+  return typeof output === 'string' ? { text: output } : output;
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -325,10 +393,16 @@ function createDefaultRepairExecutor(options: {
         maxRetries: 1,
         abortSignal: repairSignal,
       });
-      return result.text;
+      return {
+        text: result.text,
+        usage: normalizeTokenUsage(result.usage),
+      };
     } catch (error) {
       if (NoObjectGeneratedError.isInstance(error) && typeof error.text === 'string') {
-        return error.text;
+        return {
+          text: error.text,
+          usage: normalizeTokenUsage(error.usage),
+        };
       }
       throw error;
     }
@@ -375,6 +449,7 @@ export async function runSelfCorrectionLoop(options: {
   readonly initialTitle?: unknown;
   readonly initialRawComponents: readonly unknown[];
   readonly initialRawText?: string;
+  readonly initialUsage?: TokenUsage;
   readonly assets: ResolvedStorefrontAssets;
   readonly signal: AbortSignal;
   readonly onRepairing?: (info: {
@@ -399,9 +474,11 @@ export async function runSelfCorrectionLoop(options: {
       components: initialValidation.components,
       droppedCount: 0,
       issues: [],
+      ...(options.initialUsage ? { usage: options.initialUsage } : {}),
     };
   }
 
+  let totalUsage = options.initialUsage;
   const initialIssues = initialValidation.issues;
   const executor =
     options.repairExecutor ??
@@ -431,6 +508,7 @@ export async function runSelfCorrectionLoop(options: {
           message: 'Generation aborted during Zod self-correction.',
           repairAttempts: attempt - 1,
           issues: currentIssues,
+          ...(totalUsage ? { usage: totalUsage } : {}),
         };
       }
 
@@ -449,11 +527,15 @@ export async function runSelfCorrectionLoop(options: {
 
       let rawRepairText: string;
       try {
-        rawRepairText = await executor({
-          systemPrompt,
-          repairPrompt,
-          signal: options.signal,
-        });
+        const repairResponse = normalizeRepairOutput(
+          await executor({
+            systemPrompt,
+            repairPrompt,
+            signal: options.signal,
+          }),
+        );
+        rawRepairText = repairResponse.text;
+        totalUsage = sumTokenUsages(totalUsage, repairResponse.usage);
       } catch (error) {
         if (options.signal.aborted) {
           return {
@@ -462,6 +544,7 @@ export async function runSelfCorrectionLoop(options: {
             message: 'Generation aborted during Zod self-correction.',
             repairAttempts: attempt,
             issues: currentIssues,
+            ...(totalUsage ? { usage: totalUsage } : {}),
           };
         }
         currentIssues = [
@@ -508,6 +591,7 @@ export async function runSelfCorrectionLoop(options: {
           droppedCount: 0,
           issues: [],
           repairedFromIssues: initialIssues,
+          ...(totalUsage ? { usage: totalUsage } : {}),
         };
       }
 
@@ -538,6 +622,7 @@ export async function runSelfCorrectionLoop(options: {
       droppedCount: subset.droppedCount,
       issues: subset.issues.length > 0 ? subset.issues : currentIssues,
       repairedFromIssues: initialIssues,
+      ...(totalUsage ? { usage: totalUsage } : {}),
     };
   }
 
@@ -548,6 +633,7 @@ export async function runSelfCorrectionLoop(options: {
       '經 2 次自動自愈修復仍未通過 Zod 協議校驗，已安全攔截本次異常輸出，請微調需求重試。',
     repairAttempts: executor ? MAX_REPAIR_ATTEMPTS : 0,
     issues: currentIssues,
+    ...(totalUsage ? { usage: totalUsage } : {}),
   };
 }
 
@@ -563,6 +649,7 @@ export type ComponentPatchGuardrailResult =
       readonly patch: JsonPatchOperation[];
       readonly repairAttempts: number;
       readonly repairedFromIssues?: readonly ValidationIssue[];
+      readonly usage?: TokenUsage;
     }
   | {
       readonly ok: false;
@@ -570,6 +657,7 @@ export type ComponentPatchGuardrailResult =
       readonly message: string;
       readonly repairAttempts: number;
       readonly issues: readonly ValidationIssue[];
+      readonly usage?: TokenUsage;
     };
 
 function isPathWithinComponentProps(pointer: string, targetIndex: number): boolean {
@@ -769,6 +857,7 @@ export async function runComponentPatchSelfCorrectionLoop(options: {
   readonly targetComponent: Component;
   readonly initialRawPatch: unknown;
   readonly initialBrokenContainer?: unknown;
+  readonly initialUsage?: TokenUsage;
   readonly assets?: ResolvedStorefrontAssets;
   readonly signal: AbortSignal;
   readonly patchRepairExecutor?: GuardrailRepairExecutor;
@@ -784,9 +873,11 @@ export async function runComponentPatchSelfCorrectionLoop(options: {
       ok: true,
       patch: initialValidation.patch,
       repairAttempts: 0,
+      ...(options.initialUsage ? { usage: options.initialUsage } : {}),
     };
   }
 
+  let totalUsage = options.initialUsage;
   const initialIssues = initialValidation.issues;
   const executor =
     options.patchRepairExecutor ??
@@ -813,6 +904,7 @@ export async function runComponentPatchSelfCorrectionLoop(options: {
           message: 'Component patch generation aborted.',
           repairAttempts: attempt - 1,
           issues: currentIssues,
+          ...(totalUsage ? { usage: totalUsage } : {}),
         };
       }
 
@@ -827,11 +919,15 @@ export async function runComponentPatchSelfCorrectionLoop(options: {
 
       let rawRepairText: string;
       try {
-        rawRepairText = await executor({
-          systemPrompt,
-          repairPrompt,
-          signal: options.signal,
-        });
+        const repairResponse = normalizeRepairOutput(
+          await executor({
+            systemPrompt,
+            repairPrompt,
+            signal: options.signal,
+          }),
+        );
+        rawRepairText = repairResponse.text;
+        totalUsage = sumTokenUsages(totalUsage, repairResponse.usage);
       } catch (error) {
         if (options.signal.aborted) {
           return {
@@ -840,6 +936,7 @@ export async function runComponentPatchSelfCorrectionLoop(options: {
             message: 'Component patch generation aborted.',
             repairAttempts: attempt,
             issues: currentIssues,
+            ...(totalUsage ? { usage: totalUsage } : {}),
           };
         }
         currentIssues = [
@@ -868,6 +965,7 @@ export async function runComponentPatchSelfCorrectionLoop(options: {
           patch: repairValidation.patch,
           repairAttempts: attempt,
           repairedFromIssues: initialIssues,
+          ...(totalUsage ? { usage: totalUsage } : {}),
         };
       }
 
@@ -882,5 +980,6 @@ export async function runComponentPatchSelfCorrectionLoop(options: {
       '經 2 次自愈修復後單組件 JSON Patch 仍未通過沙盒校驗，已安全攔截（原組件未變動）。',
     repairAttempts: executor ? MAX_REPAIR_ATTEMPTS : 0,
     issues: currentIssues,
+    ...(totalUsage ? { usage: totalUsage } : {}),
   };
 }

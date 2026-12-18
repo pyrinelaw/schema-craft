@@ -2,6 +2,7 @@ import { generateText, NoObjectGeneratedError, Output } from 'ai';
 import { connection } from 'next/server';
 import {
   extractPatchPayloadFromLlmText,
+  normalizeTokenUsage,
   runComponentPatchSelfCorrectionLoop,
 } from '@/lib/ai-guardrail';
 import { jsonError, jsonNoStore, parseJsonBody } from '@/lib/api-response';
@@ -18,6 +19,7 @@ import { resolveStorefrontAssets } from '@/lib/unsplash';
 import {
   GenerateComponentPatchRequestSchema,
   type GenerateComponentPatchResponse,
+  type TokenUsage,
 } from '@/schemas/generate';
 
 /**
@@ -79,6 +81,7 @@ export async function POST(request: Request): Promise<Response> {
     });
 
     let rawText = '';
+    let initialUsage: TokenUsage | undefined;
     try {
       const llmResult = await generateText({
         model: provider.chat(config.model),
@@ -93,9 +96,11 @@ export async function POST(request: Request): Promise<Response> {
         abortSignal: combinedSignal,
       });
       rawText = llmResult.text;
+      initialUsage = normalizeTokenUsage(llmResult.usage);
     } catch (error) {
       if (NoObjectGeneratedError.isInstance(error) && typeof error.text === 'string') {
         rawText = error.text;
+        initialUsage = normalizeTokenUsage(error.usage);
       } else {
         throw error;
       }
@@ -110,6 +115,7 @@ export async function POST(request: Request): Promise<Response> {
       targetComponent: component,
       initialRawPatch: extracted.rawPatch,
       initialBrokenContainer: extracted.rawContainer,
+      initialUsage,
       assets,
       signal: combinedSignal,
     });
@@ -133,6 +139,7 @@ export async function POST(request: Request): Promise<Response> {
         ? { repairedFromIssues: [...guardrailResult.repairedFromIssues] }
         : {}),
       latencyMs: Date.now() - startedAtMs,
+      ...(guardrailResult.usage ? { usage: guardrailResult.usage } : {}),
     };
 
     return jsonNoStore(responsePayload);

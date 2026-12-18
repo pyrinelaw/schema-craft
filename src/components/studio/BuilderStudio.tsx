@@ -677,6 +677,7 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
         guardrailIssues: displayIssues,
         ttftMs: event.ttftMs,
         latencyMs: event.latencyMs,
+        usage: event.usage,
         pendingType: undefined,
       }));
     },
@@ -786,6 +787,7 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
           ...prev,
           status: 'error',
           model: result.data.model,
+          usage: result.data.usage,
           guardrailIssues: applyResult.issues,
           errorCode: 'DOCUMENT_VALIDATION_FAILED',
           errorMessage:
@@ -807,6 +809,7 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
         repairAttempts: result.data.repairAttempts,
         guardrailIssues: result.data.repairedFromIssues,
         latencyMs: result.data.latencyMs,
+        usage: result.data.usage,
       }));
     },
     [sourceMode, isBusy, appendLog, commitPatch],

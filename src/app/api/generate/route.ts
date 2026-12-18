@@ -3,6 +3,7 @@ import { Output, parsePartialJson, streamText } from 'ai';
 import { connection } from 'next/server';
 import {
   extractValidatedTitle,
+  normalizeTokenUsage,
   parseJsonObjectFromLlmText,
   runSelfCorrectionLoop,
   stripMarkdownJsonFence,
@@ -18,6 +19,7 @@ import { resolveStorefrontAssets } from '@/lib/unsplash';
 import {
   GeneratePageRequestSchema,
   type GenerateStreamEvent,
+  type TokenUsage,
 } from '@/schemas/generate';
 import { ComponentSchema, type Component } from '@/schemas/page';
 
@@ -51,6 +53,7 @@ type StreamAttemptOutcome =
       readonly ttftMs: number | null;
       readonly finishReason: string | undefined;
       readonly accumulatedText: string;
+      readonly usage?: TokenUsage;
     };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -252,6 +255,13 @@ async function executeStreamAttempt(options: {
     };
   }
 
+  let usage: TokenUsage | undefined;
+  try {
+    usage = normalizeTokenUsage(await result.usage);
+  } catch {
+    usage = undefined;
+  }
+
   return {
     kind: 'completed',
     rawTitle: finalRoot?.title ?? lastEmittedTitle,
@@ -259,6 +269,7 @@ async function executeStreamAttempt(options: {
     ttftMs,
     finishReason,
     accumulatedText,
+    ...(usage ? { usage } : {}),
   };
 }
 
@@ -421,6 +432,7 @@ export async function POST(request: Request): Promise<Response> {
           initialTitle: finalOutcome.rawTitle,
           initialRawComponents: finalOutcome.rawComponents,
           initialRawText: finalOutcome.accumulatedText,
+          initialUsage: finalOutcome.usage,
           assets: resolvedAssets,
           signal: combinedSignal,
           onRepairing: ({ attempt, maxAttempts, issues }) => {
@@ -466,6 +478,7 @@ export async function POST(request: Request): Promise<Response> {
             : {}),
           ttftMs: finalOutcome.ttftMs,
           latencyMs: Date.now() - startedAtMs,
+          ...(guardrailResult.usage ? { usage: guardrailResult.usage } : {}),
         });
       } catch (error) {
         if (!combinedSignal.aborted) {
