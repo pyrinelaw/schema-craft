@@ -1,0 +1,74 @@
+import { z } from 'zod';
+import { ValidationIssueSchema } from '@/schemas/api';
+import {
+  ComponentSchema,
+  PageComponentsArraySchema,
+  PageDocumentSchema,
+  PageIdSchema,
+} from '@/schemas/page';
+
+/**
+ * ─────────────────────────────────────────────────────────────
+ * AI Streaming Generation Contracts
+ * ─────────────────────────────────────────────────────────────
+ * 定義 `/api/generate` 的請求驗證與 NDJSON 漸進式串流事件協議，
+ * 前後端共用此單一契約並強制透過 `safeParse()` 窄化。
+ */
+
+export const GeneratePageRequestSchema = z.object({
+  prompt: z
+    .string()
+    .trim()
+    .min(2, 'Prompt must be at least 2 characters')
+    .max(2000, 'Prompt cannot exceed 2000 characters'),
+  pageId: PageIdSchema.optional(),
+  currentTitle: z.string().trim().max(120).optional(),
+});
+export type GeneratePageRequest = z.infer<typeof GeneratePageRequestSchema>;
+
+export const GeneratedPagePayloadSchema = z.object({
+  title: PageDocumentSchema.shape.title.optional(),
+  components: PageComponentsArraySchema.min(1, 'At least one component is required'),
+});
+export type GeneratedPagePayload = z.infer<typeof GeneratedPagePayloadSchema>;
+
+export const GenerateStreamStartEventSchema = z.object({
+  type: z.literal('start'),
+  model: z.string(),
+  startedAt: z.string(),
+});
+
+export const GenerateStreamPartialEventSchema = z.object({
+  type: z.literal('partial'),
+  title: z.string().optional(),
+  components: z.array(ComponentSchema),
+  pendingType: z.string().optional(),
+  validCount: z.number().int().nonnegative(),
+});
+
+export const GenerateStreamDoneEventSchema = z.object({
+  type: z.literal('done'),
+  title: z.string().optional(),
+  components: PageComponentsArraySchema.min(1),
+  validCount: z.number().int().nonnegative(),
+  droppedCount: z.number().int().nonnegative(),
+  issues: z.array(ValidationIssueSchema).optional(),
+  ttftMs: z.number().int().nonnegative().nullable(),
+  latencyMs: z.number().int().nonnegative(),
+});
+
+export const GenerateStreamErrorEventSchema = z.object({
+  type: z.literal('error'),
+  message: z.string(),
+  code: z.string().optional(),
+  issues: z.array(ValidationIssueSchema).optional(),
+});
+
+export const GenerateStreamEventSchema = z.discriminatedUnion('type', [
+  GenerateStreamStartEventSchema,
+  GenerateStreamPartialEventSchema,
+  GenerateStreamDoneEventSchema,
+  GenerateStreamErrorEventSchema,
+]);
+
+export type GenerateStreamEvent = z.infer<typeof GenerateStreamEventSchema>;

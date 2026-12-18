@@ -5,7 +5,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
-  Bot,
   Check,
   ExternalLink,
   Layers,
@@ -18,11 +17,16 @@ import {
 } from 'lucide-react';
 import { BrandLogoMark } from '@/components/BrandLogo';
 import {
+  AiChatPanel,
+  type AiChatMessage,
+} from '@/components/studio/AiChatPanel';
+import {
   JsonInspector,
   type ValidationLogEntry,
 } from '@/components/studio/JsonInspector';
 import { PreviewCanvas } from '@/components/studio/PreviewCanvas';
 import { usePatchHistory, type PatchHistoryEntry } from '@/hooks/usePatchHistory';
+import { streamGeneratePageRequest } from '@/lib/generate-client';
 import { savePageDraftRequest } from '@/lib/pages-client';
 import {
   createAddComponentPatch,
@@ -31,7 +35,12 @@ import {
   type JsonPatchOperation,
   type PatchApplyResult,
 } from '@/lib/patch';
-import type { ComponentType, PageDocument, SourceMode } from '@/schemas/page';
+import type {
+  Component,
+  ComponentType,
+  PageDocument,
+  SourceMode,
+} from '@/schemas/page';
 import {
   COMPONENT_REGISTRY,
   REGISTERED_COMPONENT_TYPES,
@@ -44,6 +53,11 @@ type DraftSaveState =
   | { readonly status: 'saving' }
   | { readonly status: 'saved'; readonly savedTimeLabel: string }
   | { readonly status: 'error'; readonly message: string };
+
+type StreamingPreviewState = {
+  readonly title?: string;
+  readonly components: readonly Component[];
+};
 
 export type BuilderStudioProps = {
   readonly initialPage: PageDocument;
@@ -120,6 +134,12 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
   const [persistedPage, setPersistedPage] = useState<PageDocument>(initialPage);
   const [saveState, setSaveState] = useState<DraftSaveState>({ status: 'idle' });
   const saveAbortControllerRef = useRef<AbortController | null>(null);
+  const [chatMessages, setChatMessages] = useState<readonly AiChatMessage[]>([]);
+  const [isGenerating, setIsGenerating] = useState<boolean>(false);
+  const [streamingPreview, setStreamingPreview] =
+    useState<StreamingPreviewState | null>(null);
+  const generateAbortControllerRef = useRef<AbortController | null>(null);
+  const streamingLatestRef = useRef<StreamingPreviewState | null>(null);
 
   const handleUndoLog = useCallback((entry: PatchHistoryEntry) => {
     setValidationLogs((prev) =>
@@ -147,15 +167,22 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
     undo,
     redo,
   } = usePatchHistory(initialPage, {
-    enableShortcuts: sourceMode === 'draft',
+    enableShortcuts: sourceMode === 'draft' && !isGenerating,
     onUndo: handleUndoLog,
     onRedo: handleRedoLog,
   });
 
+  const displayTitle =
+    sourceMode === 'draft' && streamingPreview?.title
+      ? streamingPreview.title
+      : page.title;
+
   const activeComponents =
     sourceMode === 'published'
       ? page.publishedComponents
-      : page.draftComponents;
+      : streamingPreview && streamingPreview.components.length > 0
+        ? streamingPreview.components
+        : page.draftComponents;
 
   const hasUnsavedChanges = useMemo(
     () => hasDraftChanges(persistedPage, page),
@@ -163,7 +190,7 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
   );
 
   const handleSaveDraft = useCallback(async () => {
-    if (!hasUnsavedChanges) return;
+    if (!hasUnsavedChanges || isGenerating) return;
 
     saveAbortControllerRef.current?.abort();
     const controller = new AbortController();
@@ -197,11 +224,12 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
         hour12: false,
       }),
     });
-  }, [hasUnsavedChanges, page.id, page.title, page.draftComponents]);
+  }, [hasUnsavedChanges, isGenerating, page.id, page.title, page.draftComponents]);
 
   useEffect(() => {
     return () => {
       saveAbortControllerRef.current?.abort();
+      generateAbortControllerRef.current?.abort();
     };
   }, []);
 
@@ -223,7 +251,7 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
       if (!hasModifier || event.key.toLowerCase() !== 's') return;
 
       event.preventDefault();
-      if (hasUnsavedChanges && saveState.status !== 'saving') {
+      if (hasUnsavedChanges && !isGenerating && saveState.status !== 'saving') {
         void handleSaveDraft();
       }
     };
@@ -232,7 +260,7 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
     return () => {
       window.removeEventListener('keydown', handleSaveShortcut);
     };
-  }, [hasUnsavedChanges, saveState.status, handleSaveDraft]);
+  }, [hasUnsavedChanges, isGenerating, saveState.status, handleSaveDraft]);
 
   const resolvedSelectedComponentId =
     selectedComponentId &&
@@ -257,8 +285,220 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
     [commitDocument, appendLog],
   );
 
+  const handleInspectorApplyPageDocument = useCallback(
+    (candidateDoc: unknown, actionLabel: string): PatchApplyResult => {
+      if (isGenerating) {
+        return {
+          ok: false,
+          stage: 'patch-apply',
+          issues: [
+            {
+              path: '(studio)',
+              message: 'Wait for AI streaming generation to finish before applying manual JSON edits',
+            },
+          ],
+        };
+      }
+      return handleApplyPageDocument(candidateDoc, actionLabel);
+    },
+    [isGenerating, handleApplyPageDocument],
+  );
+
+  const handleStopGenerate = useCallback(() => {
+    generateAbortControllerRef.current?.abort();
+  }, []);
+
+  const handleGeneratePage = useCallback(
+    async (prompt: string) => {
+      if (sourceMode !== 'draft' || isGenerating) return;
+
+      generateAbortControllerRef.current?.abort();
+      const controller = new AbortController();
+      generateAbortControllerRef.current = controller;
+
+      const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const userMessageId = `msg_user_${suffix}`;
+      const assistantMessageId = `msg_ai_${suffix}`;
+
+      const updateAssistantMessage = (
+        updater: (
+          prev: Extract<AiChatMessage, { role: 'assistant' }>,
+        ) => Extract<AiChatMessage, { role: 'assistant' }>,
+      ) => {
+        setChatMessages((prev) =>
+          prev.map((item) =>
+            item.id === assistantMessageId && item.role === 'assistant'
+              ? updater(item)
+              : item,
+          ),
+        );
+      };
+
+      setChatMessages((prev) => [
+        ...prev,
+        { id: userMessageId, role: 'user', text: prompt },
+        {
+          id: assistantMessageId,
+          role: 'assistant',
+          status: 'streaming',
+          componentCount: 0,
+        },
+      ]);
+      setIsGenerating(true);
+      streamingLatestRef.current = { components: [] };
+      setStreamingPreview({ components: [] });
+      setLastPatchSummary('AI Streaming...');
+
+      const streamResult = await streamGeneratePageRequest(
+        {
+          prompt,
+          pageId: page.id,
+          currentTitle: page.title,
+        },
+        {
+          onStart: (event) => {
+            updateAssistantMessage((prev) => ({
+              ...prev,
+              model: event.model,
+            }));
+          },
+          onPartial: (event) => {
+            const nextPreview: StreamingPreviewState = {
+              title: event.title,
+              components: event.components,
+            };
+            streamingLatestRef.current = nextPreview;
+            setStreamingPreview(nextPreview);
+
+            if (event.components.length > 0) {
+              setLastPatchSummary(
+                `AI Streaming (${event.components.length} blocks)...`,
+              );
+            }
+            updateAssistantMessage((prev) => ({
+              ...prev,
+              componentCount: event.components.length,
+              pendingType: event.pendingType,
+            }));
+          },
+        },
+        { signal: controller.signal },
+      );
+
+      if (generateAbortControllerRef.current === controller) {
+        generateAbortControllerRef.current = null;
+      }
+
+      const latestPartial = streamingLatestRef.current;
+      streamingLatestRef.current = null;
+
+      if (!streamResult.ok) {
+        if (streamResult.aborted) {
+          const partialComponents = latestPartial?.components ?? [];
+          if (partialComponents.length > 0) {
+            const stoppedDoc: PageDocument = {
+              id: page.id,
+              title: latestPartial?.title ?? page.title,
+              status: page.status,
+              updatedAt: page.updatedAt,
+              draftComponents: [...partialComponents],
+              publishedComponents: page.publishedComponents,
+            };
+            const applyResult = handleApplyPageDocument(
+              stoppedDoc,
+              'AI Generate Page (Stopped)',
+            );
+            if (applyResult.ok) {
+              setSelectedComponentId(
+                applyResult.document.draftComponents[0]?.id ?? null,
+              );
+            }
+          } else {
+            setLastPatchSummary('Ready');
+          }
+
+          setStreamingPreview(null);
+          setIsGenerating(false);
+          updateAssistantMessage((prev) => ({
+            ...prev,
+            status: 'stopped',
+            componentCount: partialComponents.length,
+            pendingType: undefined,
+          }));
+          return;
+        }
+
+        setStreamingPreview(null);
+        setIsGenerating(false);
+        setLastPatchSummary('AI generation error');
+        updateAssistantMessage((prev) => ({
+          ...prev,
+          status: 'error',
+          pendingType: undefined,
+          errorCode: streamResult.code,
+          errorMessage: streamResult.message,
+        }));
+        return;
+      }
+
+      const { event } = streamResult;
+      const generatedDoc: PageDocument = {
+        id: page.id,
+        title: event.title ?? page.title,
+        status: page.status,
+        updatedAt: page.updatedAt,
+        draftComponents: event.components,
+        publishedComponents: page.publishedComponents,
+      };
+
+      const applyResult = handleApplyPageDocument(
+        generatedDoc,
+        'AI Generate Page',
+      );
+      setStreamingPreview(null);
+      setIsGenerating(false);
+
+      if (!applyResult.ok) {
+        setLastPatchSummary('Zod validation blocked generated page');
+        updateAssistantMessage((prev) => ({
+          ...prev,
+          status: 'error',
+          pendingType: undefined,
+          errorCode: 'DOCUMENT_VALIDATION_FAILED',
+          errorMessage:
+            applyResult.issues[0]?.message ??
+            'Generated page document failed schema validation',
+        }));
+        return;
+      }
+
+      setSelectedComponentId(
+        applyResult.document.draftComponents[0]?.id ?? null,
+      );
+      updateAssistantMessage((prev) => ({
+        ...prev,
+        status: 'done',
+        componentCount: event.components.length,
+        droppedCount: event.droppedCount,
+        ttftMs: event.ttftMs,
+        latencyMs: event.latencyMs,
+        pendingType: undefined,
+      }));
+    },
+    [
+      sourceMode,
+      isGenerating,
+      page.id,
+      page.title,
+      page.status,
+      page.updatedAt,
+      page.publishedComponents,
+      handleApplyPageDocument,
+    ],
+  );
+
   const handleQuickAddComponent = (componentType: ComponentType) => {
-    if (sourceMode !== 'draft') return;
+    if (sourceMode !== 'draft' || isGenerating) return;
     const { component, patch } = createAddComponentPatch(
       page,
       componentType,
@@ -273,7 +513,7 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
   };
 
   const handleRemoveComponent = (componentId: string) => {
-    if (sourceMode !== 'draft') return;
+    if (sourceMode !== 'draft' || isGenerating) return;
     const patch = createRemoveComponentPatch(page, componentId);
     if (!patch) return;
     const label = `Remove #${componentId}`;
@@ -301,7 +541,7 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <h1 className="truncate text-sm font-semibold text-zinc-900">
-                {page.title}
+                {displayTitle}
               </h1>
               <span
                 className={`rounded-full px-2 py-0.5 text-[10px] font-medium capitalize ${
@@ -327,7 +567,7 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
           >
             <button
               type="button"
-              disabled={!canUndo || sourceMode !== 'draft'}
+              disabled={!canUndo || sourceMode !== 'draft' || isGenerating}
               onClick={undo}
               title="Undo (Cmd/Ctrl + Z)"
               aria-label="Undo"
@@ -343,7 +583,7 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
             </button>
             <button
               type="button"
-              disabled={!canRedo || sourceMode !== 'draft'}
+              disabled={!canRedo || sourceMode !== 'draft' || isGenerating}
               onClick={redo}
               title="Redo (Cmd/Ctrl + Shift + Z)"
               aria-label="Redo"
@@ -368,9 +608,10 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
               <button
                 key={mode}
                 type="button"
+                disabled={isGenerating}
                 aria-pressed={sourceMode === mode}
                 onClick={() => setSourceMode(mode)}
-                className={`rounded-md px-2.5 py-1 text-xs font-medium capitalize transition-colors ${
+                className={`rounded-md px-2.5 py-1 text-xs font-medium capitalize transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
                   sourceMode === mode
                     ? 'bg-white text-zinc-900 shadow-2xs'
                     : 'text-zinc-600 hover:text-zinc-900'
@@ -418,7 +659,7 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
 
             <button
               type="button"
-              disabled={!hasUnsavedChanges || saveState.status === 'saving'}
+              disabled={!hasUnsavedChanges || isGenerating || saveState.status === 'saving'}
               onClick={() => {
                 void handleSaveDraft();
               }}
@@ -505,26 +746,16 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
           </div>
 
           <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-3.5">
-            {/* AI 對話佔位卡片 */}
-            <div className="rounded-xl border border-zinc-200 bg-zinc-50/80 p-3">
-              <div className="flex items-start gap-2.5">
-                <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-zinc-900 text-white">
-                  <Bot className="size-4" aria-hidden />
-                </span>
-                <div className="min-w-0 text-xs leading-relaxed text-zinc-600">
-                  <p className="font-medium text-zinc-900">
-                    結構化生成引擎已就緒
-                  </p>
-                  <p className="mt-1 text-[11px] text-zinc-500">
-                    所有畫布修改皆透過 RFC 6902 JSON Patch 與 Zod
-                    寫入防線驗證。自然語言對話串流將於後續接入此面板。
-                  </p>
-                </div>
-              </div>
-              <div className="mt-3 flex items-center gap-2 rounded-lg border border-dashed border-zinc-200 bg-white px-2.5 py-2 text-[11px] text-zinc-400">
-                <span>AI prompt input (coming soon)...</span>
-              </div>
-            </div>
+            {/* AI 串流整頁生成面板 */}
+            <AiChatPanel
+              sourceMode={sourceMode}
+              isGenerating={isGenerating}
+              messages={chatMessages}
+              onGenerate={(nextPrompt) => {
+                void handleGeneratePage(nextPrompt);
+              }}
+              onStop={handleStopGenerate}
+            />
 
             {/* Quick Component Chips */}
             <section className="space-y-2">
@@ -544,7 +775,7 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
                     <button
                       key={type}
                       type="button"
-                      disabled={sourceMode !== 'draft'}
+                      disabled={sourceMode !== 'draft' || isGenerating}
                       onClick={() => handleQuickAddComponent(type)}
                       title={`Insert ${entry.displayName} via JSON Patch`}
                       className="flex items-center justify-between gap-1 rounded-lg border border-zinc-200 bg-white px-2.5 py-2 text-left text-[11px] font-medium text-zinc-700 transition-colors hover:border-indigo-300 hover:bg-indigo-50/50 hover:text-indigo-900 disabled:cursor-not-allowed disabled:opacity-50"
@@ -645,7 +876,7 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
             historyRevision={revision}
             validationLogs={validationLogs}
             onSelectComponent={setSelectedComponentId}
-            onApplyPageDocument={handleApplyPageDocument}
+            onApplyPageDocument={handleInspectorApplyPageDocument}
             onRemoveComponent={handleRemoveComponent}
           />
         </div>
