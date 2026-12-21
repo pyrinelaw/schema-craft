@@ -44,3 +44,11 @@ body {
   overflow: hidden;
   background-color: #f4f4f5;
 }
+
+/* 適度淡化並縮小 Netlify 平台浮動徽章，保留署名同時減少對預覽底部區塊的遮擋 */
+#nl-badge-frame,
+#nl-hud-frame {
+  opacity: 0.5;
+  transform: scale(0.8);
+  transform-origin: bottom right;
+}

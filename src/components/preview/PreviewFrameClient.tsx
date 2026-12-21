@@ -128,7 +128,7 @@ export function PreviewFrameClient({
       data-embedded={isEmbedded ? 'true' : 'false'}
       onClickCapture={handleClickCapture}
       onClick={isEmbedded ? () => handleSelectComponent(null) : undefined}
-      className="mx-auto w-full max-w-5xl px-3 py-5 sm:px-6 sm:py-8"
+      className="mx-auto w-full max-w-5xl px-3 pt-5 pb-10 sm:px-6 sm:pt-8 sm:pb-[52px]"
     >
       <PageComponentsRenderer
         components={components}

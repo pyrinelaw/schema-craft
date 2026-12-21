@@ -1,0 +1,10 @@
+# Netlify automatically enables its OpenNext-based Next.js Runtime when building Next.js 16.
+# Do NOT add the legacy `@netlify/plugin-nextjs` plugin here, as that opts out of the modern adapter.
+[build]
+  command = "yarn build"
+  publish = ".next"
+
+[build.environment]
+  NODE_VERSION = "24.6.0"
+  # OPENAI_BASE_URL and OPENAI_MODEL are non-secret config values also referenced in docs
+  SECRETS_SCAN_OMIT_KEYS = "OPENAI_BASE_URL,OPENAI_MODEL"

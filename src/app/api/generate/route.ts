@@ -33,6 +33,9 @@ import { ComponentSchema, type Component } from '@/schemas/page';
  *   失敗時萃取精準 `ZodError` 路徑自動重試修復（最多 2 次）
  */
 
+// 顯式聲明路由最大執行預算 60s（對應流式生成與自愈修復超時上限）
+export const maxDuration = 60;
+
 const STREAM_TIMEOUT_MS = 60_000;
 const FIRST_CHUNK_TIMEOUT_MS = 25_000;
 const MAX_INTERRUPTED_RECOVERY_ATTEMPTS = 1;

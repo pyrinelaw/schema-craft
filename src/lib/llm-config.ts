@@ -39,7 +39,7 @@ export function resolveLlmConfig():
     return {
       ok: false,
       message:
-        'OPENAI_API_KEY is missing or invalid. Please configure it in .env (or Vercel Environment Variables).',
+        'OPENAI_API_KEY is missing or invalid. Please configure it in .env or your deployment environment variables.',
     };
   }
 

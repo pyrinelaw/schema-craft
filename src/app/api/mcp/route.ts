@@ -23,6 +23,9 @@ import {
  * - Tool: `generate_storefront_page`（透過 Zod 防線與自愈修復生成頁面並寫入 Upstash Redis）
  */
 
+// 顯式聲明路由最大執行預算 60s（配合 Serverless 同步執行上限）
+export const maxDuration = 60;
+
 const MCP_SERVER_NAME = 'schema-craft-mcp';
 const MCP_SERVER_VERSION = '1.0.0';
 const REGISTRY_RESOURCE_URI = 'schema://components/registry';

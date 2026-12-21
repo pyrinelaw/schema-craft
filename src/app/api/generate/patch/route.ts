@@ -31,6 +31,9 @@ import {
  * - 透過隔離沙盒試算 `applyValidatedPatch()` 與最多 2 輪自愈防線確保頁面其餘組件零變動
  */
 
+// 顯式聲明路由最大執行預算 60s（配合 45s Patch 與最多 2 輪自愈防線）
+export const maxDuration = 60;
+
 const PATCH_TIMEOUT_MS = 45_000;
 const IMAGE_HINT_PATTERN = /圖|图|照片|背景|圖片|图片|封面|image|photo|picture|bg|background/i;
 
