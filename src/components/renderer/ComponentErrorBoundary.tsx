@@ -61,7 +61,7 @@ export function ComponentDegradedCard({
             className="inline-flex items-center gap-1.5 rounded-md border border-rose-200 bg-white px-2.5 py-1.5 text-xs font-medium text-rose-800 transition-colors hover:bg-rose-100/60"
           >
             <RotateCcw className="size-3.5" aria-hidden />
-            重試渲染
+            Retry Render
           </button>
         ) : null}
       </div>
@@ -112,7 +112,7 @@ export class ComponentErrorBoundary extends Component<
         <ComponentDegradedCard
           componentId={this.props.componentId}
           componentType={this.props.componentType}
-          title="組件渲染異常（已由 ErrorBoundary 隔離）"
+          title="Component Render Error (Isolated by ErrorBoundary)"
           details={[this.state.error.message || 'Unknown rendering error']}
           onRetry={this.handleReset}
         />

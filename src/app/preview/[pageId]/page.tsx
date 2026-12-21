@@ -55,7 +55,7 @@ async function PreviewContent({ params, searchParams }: PreviewPageProps) {
   } catch (error) {
     loadErrorMessage = isStorageError(error)
       ? `${error.code}: ${error.message}`
-      : '無法從儲存層讀取頁面資料';
+      : 'Unable to read preview document from storage';
   }
 
   if (loadErrorMessage) {
@@ -64,7 +64,7 @@ async function PreviewContent({ params, searchParams }: PreviewPageProps) {
         <span className="flex size-10 items-center justify-center rounded-full bg-rose-100 text-rose-700">
           <AlertCircle className="size-5" aria-hidden />
         </span>
-        <h1 className="mt-4 text-base font-semibold text-zinc-900">預覽載入失敗</h1>
+        <h1 className="mt-4 text-base font-semibold text-zinc-900">Failed to load Preview</h1>
         <p className="mt-1.5 font-mono text-xs text-zinc-600">{loadErrorMessage}</p>
       </div>
     );

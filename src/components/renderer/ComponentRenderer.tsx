@@ -81,7 +81,7 @@ export function ComponentRenderer({
       <ComponentDegradedCard
         componentId={componentId}
         componentType={componentType}
-        title="組件資料校驗失敗（已攔截異常 Payload）"
+        title="Schema Validation Failed (Malformed Payload Blocked)"
         details={issueDetails}
       />
     );
@@ -143,8 +143,10 @@ export function PageComponentsRenderer({
     return (
       <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-zinc-200 bg-zinc-50 px-6 py-16 text-center text-zinc-500">
         <Layers className="size-8 opacity-40" aria-hidden />
-        <p className="mt-3 text-sm font-medium text-zinc-700">目前尚無可預覽組件</p>
-        <p className="mt-1 text-xs text-zinc-500">請切換草稿版本或於工作台新增電商組件</p>
+        <p className="mt-3 text-sm font-medium text-zinc-700">No components to preview</p>
+        <p className="mt-1 text-xs text-zinc-500">
+          Switch to Draft mode or add components in Builder Studio
+        </p>
       </div>
     );
   }

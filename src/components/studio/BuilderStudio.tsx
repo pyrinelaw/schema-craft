@@ -4,7 +4,6 @@ import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
-  ArrowLeft,
   Check,
   CheckCircle2,
   ExternalLink,
@@ -18,7 +17,6 @@ import {
   Undo2,
   X,
 } from 'lucide-react';
-import { BrandLogoMark } from '@/components/BrandLogo';
 import {
   AiChatPanel,
   type AiChatMessage,
@@ -320,7 +318,7 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
       setStudioToast({
         id: `toast_${Date.now()}`,
         tone: 'error',
-        title: '發布失敗',
+        title: 'Publish Failed',
         detail: result.message,
       });
       return;
@@ -341,11 +339,11 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
     setStudioToast({
       id: `toast_${Date.now()}`,
       tone: 'success',
-      title: '頁面發布成功',
+      title: 'Page Published',
       detail:
         publishedCount === 0
-          ? '已保存草稿並發布空白快照（0 個組件），Published 視圖已同步鎖定。'
-          : `已同步保存草稿並發布 ${publishedCount} 個組件至 Published 快照。`,
+          ? 'Draft saved and empty snapshot (0 blocks) locked for Published preview.'
+          : `Draft saved and ${publishedCount} ${publishedCount === 1 ? 'component' : 'components'} locked into Published snapshot.`,
     });
   }, [isBusy, page.id, page.title, page.draftComponents, syncPublishedSnapshot]);
 
@@ -863,18 +861,17 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
   };
 
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-zinc-100 text-zinc-900">
-      {/* 頂部工作台導航欄 */}
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-zinc-200 bg-white px-4 py-2.5">
-        <div className="flex min-w-0 items-center gap-3">
-          <Link
-            href="/"
-            className="inline-flex items-center gap-1.5 rounded-md border border-zinc-200 px-2.5 py-1 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50"
-          >
-            <ArrowLeft className="size-3.5" aria-hidden />
-            Home
-          </Link>
-          <BrandLogoMark size="sm" />
+    <div
+      data-workspace-mode="studio"
+      className="flex min-h-0 flex-1 flex-col overflow-hidden bg-zinc-100 text-zinc-900"
+    >
+      {/* Studio 頁面次級工具列 */}
+      <div
+        role="region"
+        aria-label="Studio workspace controls"
+        className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-zinc-200 bg-zinc-50/90 px-4 py-2 sm:px-6"
+      >
+        <div className="flex min-w-0 items-center gap-2.5">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <h1 className="truncate text-sm font-semibold text-zinc-900">
@@ -1065,7 +1062,7 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
             <ExternalLink className="size-3.5" aria-hidden />
           </Link>
         </div>
-      </header>
+      </div>
 
       {/* 窄螢幕三欄切換頁籤 */}
       <div className="flex shrink-0 border-b border-zinc-200 bg-white px-3 lg:hidden">
@@ -1178,7 +1175,7 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
 
               {activeComponents.length === 0 ? (
                 <p className="rounded-lg border border-dashed border-zinc-200 p-3 text-center text-[11px] text-zinc-400">
-                  尚無組件
+                  No components yet
                 </p>
               ) : (
                 <ul className="space-y-1">

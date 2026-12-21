@@ -291,7 +291,7 @@ export function AiChatPanel({
                 className="inline-flex shrink-0 items-center gap-0.5 rounded bg-white/90 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 ring-1 ring-indigo-200 transition-colors hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <X className="size-2.5" aria-hidden />
-                整頁模式
+                Full-Page
               </button>
             ) : null}
           </div>
@@ -446,7 +446,7 @@ export function AiChatPanel({
             !isDraftMode
               ? 'Switch to Draft mode to generate...'
               : activeTarget
-                ? `輸入針對 ${activeTarget.type} 的局部修改指令...`
+                ? `Describe targeted edits for ${activeTarget.type}...`
                 : 'Describe the storefront page to stream...'
           }
           className="w-full resize-none rounded-lg border border-zinc-200 bg-white px-2.5 py-2 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-indigo-500 focus:outline-none disabled:cursor-not-allowed disabled:bg-zinc-100"
@@ -459,7 +459,7 @@ export function AiChatPanel({
                 ? 'Applying JSON Patch...'
                 : 'Streaming into canvas...'
               : activeTarget
-                ? 'Enter 局部 Patch · 支援一鍵 Undo'
+                ? 'Enter to patch · Single-step Undo'
                 : 'Enter to generate · Single-step Undo'}
           </span>
 

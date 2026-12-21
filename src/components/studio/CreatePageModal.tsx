@@ -10,6 +10,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { handleCodeEditorTabKeyDown } from '@/lib/code-editor';
 import { createPageRequest } from '@/lib/pages-client';
 import { formatZodIssues, type ValidationIssue } from '@/lib/patch';
 import { PageDocumentSchema, type PageDocument } from '@/schemas/page';
@@ -519,6 +520,12 @@ export function CreatePageModal({
                     setJsonText(event.target.value);
                     setServerError(null);
                   }}
+                  onKeyDown={(event) =>
+                    handleCodeEditorTabKeyDown(event, (nextText) => {
+                      setJsonText(nextText);
+                      setServerError(null);
+                    })
+                  }
                   placeholder='{ "id": "spring-sale", "title": "...", "status": "draft", "updatedAt": "...", "draftComponents": [] }'
                   className="w-full rounded-xl border border-zinc-800 bg-zinc-950 p-3 font-mono text-xs leading-5 text-zinc-100 placeholder:text-zinc-500 focus:border-indigo-500 focus:outline-none"
                 />

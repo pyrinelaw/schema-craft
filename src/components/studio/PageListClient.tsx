@@ -19,7 +19,6 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { BrandLogo } from '@/components/BrandLogo';
 import {
   CreatePageModal,
   type CreatePageModalMode,
@@ -177,32 +176,7 @@ export function PageListClient({
   };
 
   return (
-    <div className="flex min-h-screen flex-col bg-zinc-50 text-zinc-900">
-      {/* 頂部導航欄 */}
-      <header className="border-b border-zinc-200 bg-white">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-4 py-3 sm:px-6">
-          <BrandLogo size="sm" subtitle={undefined} />
-
-          <nav aria-label="Primary navigation" className="flex items-center gap-1.5">
-            <Link
-              href="/"
-              aria-current="page"
-              className="rounded-lg bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white"
-            >
-              Page List
-            </Link>
-            {pages[0] ? (
-              <Link
-                href={`/studio/${encodeURIComponent(pages[0].id)}`}
-                className="rounded-lg px-3 py-1.5 text-xs font-medium text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-900"
-              >
-                Builder Studio
-              </Link>
-            ) : null}
-          </nav>
-        </div>
-      </header>
-
+    <div className="flex flex-1 flex-col bg-zinc-50 text-zinc-900">
       {/* 主體內容 */}
       <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-8 sm:px-6">
         {/* 頁首標題與主操作 */}
@@ -278,7 +252,7 @@ export function PageListClient({
 
         {skippedPageIds.length > 0 ? (
           <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-800">
-            部分 Redis 頁面紀錄未通過 Zod 校驗已安全略過：
+            Some Redis page records failed Zod validation and were safely skipped:
             <span className="ml-1 font-mono">{skippedPageIds.join(', ')}</span>
           </div>
         ) : null}
@@ -335,10 +309,10 @@ export function PageListClient({
             <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-zinc-300 bg-white px-6 py-16 text-center">
               <Layers className="size-8 text-zinc-300" aria-hidden />
               <h2 className="mt-3 text-sm font-semibold text-zinc-800">
-                找不到符合條件的頁面
+                No matching pages found
               </h2>
               <p className="mt-1 text-xs text-zinc-500">
-                請調整狀態篩選／搜尋關鍵字，或點擊右上方建立新頁面。
+                Try adjusting your status filter or search query, or create a new page above.
               </p>
             </div>
           ) : (

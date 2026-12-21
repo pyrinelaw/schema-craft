@@ -13,6 +13,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { z } from 'zod';
+import { handleCodeEditorTabKeyDown } from '@/lib/code-editor';
 import type { PatchApplyResult, ValidationIssue } from '@/lib/patch';
 import type { Component, PageDocument, SourceMode } from '@/schemas/page';
 import {
@@ -424,7 +425,7 @@ export function JsonInspector({
             <div className="flex items-center gap-1.5 border-b border-amber-500/20 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-200">
               <Lock className="size-3.5 shrink-0" aria-hidden />
               <span>
-                Published 快照為唯讀，切換回 Draft 模式即可編輯並同步。
+                Published snapshot is read-only. Switch back to Draft mode to edit and sync.
               </span>
             </div>
           ) : null}
@@ -437,6 +438,7 @@ export function JsonInspector({
               readOnly={isReadOnly}
               value={editorText}
               onChange={(event) => handleJsonChange(event.target.value)}
+              onKeyDown={(event) => handleCodeEditorTabKeyDown(event, handleJsonChange)}
               className="h-full w-full resize-none rounded-lg border border-zinc-800 bg-zinc-900/70 p-3 font-mono text-xs leading-5 text-zinc-100 focus:border-indigo-500 focus:outline-none read-only:cursor-default read-only:text-zinc-400"
             />
           </div>
@@ -453,7 +455,7 @@ export function JsonInspector({
             {parseError ? (
               <div className="space-y-1">
                 <p className="font-semibold text-rose-300">
-                  JSON 語法錯誤（畫布保留最後一次合法狀態）
+                  JSON Syntax Error (canvas retains last valid state)
                 </p>
                 <p className="break-all font-mono text-[11px] text-rose-200">
                   {parseError}
@@ -462,7 +464,8 @@ export function JsonInspector({
             ) : issues.length > 0 ? (
               <div className="space-y-1.5">
                 <p className="font-semibold text-rose-300">
-                  ZodError 攔截 {issues.length} 項違規（已保護 iframe 畫面）
+                  ZodError blocked {issues.length} schema{' '}
+                  {issues.length === 1 ? 'violation' : 'violations'} (iframe protected)
                 </p>
                 <ul className="space-y-1">
                   {issues.map((issue, index) => (

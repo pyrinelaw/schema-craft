@@ -34,6 +34,10 @@ export type ComponentRegistryResourcePayload = {
   readonly components: readonly ExportedComponentSpec[];
 };
 
+function toPlainJson(value: unknown): unknown {
+  return JSON.parse(JSON.stringify(value));
+}
+
 export function exportComponentRegistryPayload(): ComponentRegistryResourcePayload {
   const components: ExportedComponentSpec[] = REGISTERED_COMPONENT_TYPES.map((type) => {
     const entry = COMPONENT_REGISTRY[type];
@@ -44,8 +48,8 @@ export function exportComponentRegistryPayload(): ComponentRegistryResourcePaylo
       category: entry.category,
       categoryLabel: COMPONENT_CATEGORY_LABELS[entry.category],
       defaultProps: structuredClone(entry.defaultProps),
-      propsJsonSchema: z.toJSONSchema(entry.propsSchema),
-      componentJsonSchema: z.toJSONSchema(entry.componentSchema),
+      propsJsonSchema: toPlainJson(z.toJSONSchema(entry.propsSchema)),
+      componentJsonSchema: toPlainJson(z.toJSONSchema(entry.componentSchema)),
     };
   });
 

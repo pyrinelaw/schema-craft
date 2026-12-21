@@ -6,8 +6,7 @@ import { isStorageError, listPages, type ListPagesResult } from '@/lib/storage';
 
 function PageListSkeleton() {
   return (
-    <div className="min-h-screen bg-zinc-50">
-      <div className="h-14 border-b border-zinc-200 bg-white" />
+    <div className="flex-1 bg-zinc-50">
       <div className="mx-auto max-w-7xl space-y-4 px-4 py-8 sm:px-6">
         <div className="h-8 w-40 animate-pulse rounded-lg bg-zinc-200" />
         <div className="h-12 animate-pulse rounded-xl bg-white ring-1 ring-zinc-200" />
@@ -28,7 +27,7 @@ async function PageListLoader() {
   } catch (error) {
     errorMessage = isStorageError(error)
       ? `${error.code}: ${error.message}`
-      : '無法讀取頁面列表，請確認 Upstash Redis 連線設定';
+      : 'Unable to load pages. Please verify Upstash Redis configuration.';
   }
 
   if (errorMessage || !listResult) {
@@ -38,9 +37,9 @@ async function PageListLoader() {
           <span className="mx-auto flex size-10 items-center justify-center rounded-full bg-rose-100 text-rose-700">
             <AlertCircle className="size-5" aria-hidden />
           </span>
-          <h1 className="mt-4 text-base font-semibold text-zinc-900">Page List 載入失敗</h1>
+          <h1 className="mt-4 text-base font-semibold text-zinc-900">Failed to load Page List</h1>
           <p className="mt-1.5 font-mono text-xs text-zinc-600">
-            {errorMessage ?? '未知錯誤'}
+            {errorMessage ?? 'Unknown error'}
           </p>
           <a
             href="/api/health"
