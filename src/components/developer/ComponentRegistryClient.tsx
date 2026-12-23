@@ -187,7 +187,7 @@ export function ComponentRegistryClient({
         {/* 左網格 + 右側唯讀檢視工作台 */}
         <div className="mt-6 grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
           {/* 左側：組件卡片網格 */}
-          <section aria-label="Registered components grid" className="lg:col-span-6 xl:col-span-7">
+          <section aria-label="Registered components grid" className="min-w-0 lg:col-span-6 xl:col-span-7">
             {filteredComponents.length === 0 ? (
               <div className="rounded-2xl border border-dashed border-zinc-300 bg-white p-8 text-center text-sm text-zinc-500">
                 No registered components match &ldquo;{searchQuery}&rdquo;.
@@ -267,9 +267,9 @@ export function ComponentRegistryClient({
           {selectedSpec ? (
             <aside
               aria-label="Selected component schema inspector"
-              className="overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-xs lg:sticky lg:top-6 lg:col-span-6 xl:col-span-5"
+              className="min-w-0 overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-xs lg:sticky lg:top-6 lg:col-span-6 lg:flex lg:max-h-[calc(100vh-3rem)] lg:flex-col xl:col-span-5"
             >
-              <div className="border-b border-zinc-200 bg-zinc-950 px-4 py-3.5 text-white">
+              <div className="shrink-0 border-b border-zinc-200 bg-zinc-950 px-4 py-3.5 text-white">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <BookOpen className="size-4 text-indigo-400" aria-hidden />
@@ -318,7 +318,7 @@ export function ComponentRegistryClient({
                 </div>
               </div>
 
-              <div className="max-h-[calc(100vh-14rem)] overflow-y-auto p-4 space-y-5">
+              <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-4">
                 {activeTab === 'zod_type' ? (
                   <>
                     {/* 欄位約束表格 */}

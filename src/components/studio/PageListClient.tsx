@@ -12,6 +12,7 @@ import {
   Layers,
   Loader2,
   Pencil,
+  Plug,
   Plus,
   RotateCcw,
   Search,
@@ -115,6 +116,20 @@ export function PageListClient({
     setModalMode(null);
     router.push(`/studio/${encodeURIComponent(createdPage.id)}`);
     router.refresh();
+  };
+
+  const handleMcpPageSynced = (syncedPage: PageDocument) => {
+    setPages((prev) => {
+      const remaining = prev.filter((item) => item.id !== syncedPage.id);
+      return [syncedPage, ...remaining];
+    });
+    setStatusNotice(`Generated "${syncedPage.title}" (/${syncedPage.id}) via /api/mcp.`);
+    router.refresh();
+  };
+
+  const handleOpenPageStudio = (pageId: string) => {
+    setModalMode(null);
+    router.push(`/studio/${encodeURIComponent(pageId)}`);
   };
 
   const handleCloseConfirmation = () => {
@@ -222,10 +237,18 @@ export function PageListClient({
             <button
               type="button"
               onClick={() => setModalMode('import')}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 px-3.5 py-2 text-xs font-semibold text-white shadow-2xs transition-colors hover:bg-zinc-800"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3.5 py-2 text-xs font-semibold text-zinc-800 shadow-2xs transition-colors hover:bg-zinc-50"
             >
               <FileJson className="size-3.5" aria-hidden />
               Import Schema JSON
+            </button>
+            <button
+              type="button"
+              onClick={() => setModalMode('mcp')}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 px-3.5 py-2 text-xs font-semibold text-white shadow-2xs transition-colors hover:bg-zinc-800"
+            >
+              <Plug className="size-3.5" aria-hidden />
+              Generate via MCP
             </button>
           </div>
         </div>
@@ -457,6 +480,8 @@ export function PageListClient({
           existingPageIds={existingPageIds}
           onClose={() => setModalMode(null)}
           onCreated={handlePageCreated}
+          onSyncedPage={handleMcpPageSynced}
+          onOpenPageStudio={handleOpenPageStudio}
         />
       ) : null}
 

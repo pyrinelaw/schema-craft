@@ -7,22 +7,26 @@ import {
   FileJson,
   FilePlus2,
   Loader2,
+  Plug,
   Upload,
   X,
 } from 'lucide-react';
+import { McpGenerateTab } from '@/components/studio/McpGenerateTab';
 import { handleCodeEditorTabKeyDown } from '@/lib/code-editor';
 import { createPageRequest } from '@/lib/pages-client';
 import { formatZodIssues, type ValidationIssue } from '@/lib/patch';
 import { PageDocumentSchema, type PageDocument } from '@/schemas/page';
 import { getComponentRegistryEntry } from '@/schemas/registry';
 
-export type CreatePageModalMode = 'blank' | 'import';
+export type CreatePageModalMode = 'blank' | 'import' | 'mcp';
 
 export type CreatePageModalProps = {
   readonly initialMode: CreatePageModalMode;
   readonly existingPageIds: readonly string[];
   readonly onClose: () => void;
   readonly onCreated: (page: PageDocument) => void;
+  readonly onSyncedPage?: (page: PageDocument) => void;
+  readonly onOpenPageStudio?: (pageId: string) => void;
 };
 
 const MAX_IMPORT_BYTES = 1024 * 1024; // 1MB
@@ -85,8 +89,11 @@ export function CreatePageModal({
   existingPageIds,
   onClose,
   onCreated,
+  onSyncedPage,
+  onOpenPageStudio,
 }: CreatePageModalProps) {
   const [mode, setMode] = useState<CreatePageModalMode>(initialMode);
+  const [isMcpBusy, setIsMcpBusy] = useState<boolean>(false);
   const [previewTimestamp] = useState<string>(() => new Date().toISOString());
 
   // Blank page form state
@@ -112,9 +119,11 @@ export function CreatePageModal({
     };
   }, []);
 
+  const isModalBusy = isSubmitting || isMcpBusy;
+
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !isSubmitting) {
+      if (event.key === 'Escape' && !isModalBusy) {
         onClose();
       }
     };
@@ -122,7 +131,7 @@ export function CreatePageModal({
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [isSubmitting, onClose]);
+  }, [isModalBusy, onClose]);
 
   const existingIdSet = useMemo(() => new Set(existingPageIds), [existingPageIds]);
 
@@ -232,7 +241,7 @@ export function CreatePageModal({
   const handleLoadJsonFile = async (file: File) => {
     setServerError(null);
     if (file.size > MAX_IMPORT_BYTES) {
-      setServerError('JSON 檔案大小不能超過 1MB');
+      setServerError('JSON file size cannot exceed 1MB');
       return;
     }
     try {
@@ -240,7 +249,7 @@ export function CreatePageModal({
       setUploadedFileName(file.name);
       setJsonText(content);
     } catch {
-      setServerError('無法讀取選取的檔案');
+      setServerError('Unable to read the selected file');
     }
   };
 
@@ -285,16 +294,16 @@ export function CreatePageModal({
       aria-modal="true"
       aria-labelledby="create-page-modal-title"
       onClick={() => {
-        if (!isSubmitting) onClose();
+        if (!isModalBusy) onClose();
       }}
       className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/50 p-4 backdrop-blur-xs"
     >
       <div
         onClick={(event) => event.stopPropagation()}
-        className="w-full max-w-xl overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-xl"
+        className="flex max-h-[calc(100vh-2rem)] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-xl"
       >
         {/* Modal Header */}
-        <header className="flex items-start justify-between gap-4 border-b border-zinc-200 px-6 py-4">
+        <header className="flex shrink-0 items-start justify-between gap-4 border-b border-zinc-200 px-6 py-4">
           <div>
             <h2
               id="create-page-modal-title"
@@ -302,17 +311,21 @@ export function CreatePageModal({
             >
               {mode === 'blank'
                 ? 'Create New Storefront Page'
-                : 'Import & Validate Schema JSON'}
+                : mode === 'import'
+                  ? 'Import & Validate Schema JSON'
+                  : 'Generate via MCP Server'}
             </h2>
             <p className="mt-0.5 text-xs text-zinc-500">
               {mode === 'blank'
-                ? '建立符合 PageDocumentSchema 契約的空白頁面並進入工作台。'
-                : '上傳或貼上頁面 JSON，需通過 Zod PageDocumentSchema.safeParse() 方可匯入。'}
+                ? 'Create a blank page matching PageDocumentSchema and open it in Studio.'
+                : mode === 'import'
+                  ? 'Upload or paste page JSON; it must pass Zod PageDocumentSchema.safeParse() before importing.'
+                  : 'Invoke POST /api/mcp (tools/call: generate_storefront_page) using Streamable HTTP JSON-RPC 2.0.'}
             </p>
           </div>
           <button
             type="button"
-            disabled={isSubmitting}
+            disabled={isModalBusy}
             onClick={onClose}
             aria-label="Close modal"
             className="rounded-lg p-1.5 text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-700 disabled:opacity-50"
@@ -322,14 +335,15 @@ export function CreatePageModal({
         </header>
 
         {/* Mode Switch Tabs */}
-        <div className="flex border-b border-zinc-200 bg-zinc-50 px-6">
+        <div className="flex shrink-0 flex-wrap border-b border-zinc-200 bg-zinc-50 px-6">
           <button
             type="button"
+            disabled={isModalBusy}
             onClick={() => {
               setMode('blank');
               setServerError(null);
             }}
-            className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-medium transition-colors ${
+            className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-medium transition-colors disabled:opacity-50 ${
               mode === 'blank'
                 ? 'border-zinc-900 text-zinc-900'
                 : 'border-transparent text-zinc-500 hover:text-zinc-800'
@@ -340,11 +354,12 @@ export function CreatePageModal({
           </button>
           <button
             type="button"
+            disabled={isModalBusy}
             onClick={() => {
               setMode('import');
               setServerError(null);
             }}
-            className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-medium transition-colors ${
+            className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-medium transition-colors disabled:opacity-50 ${
               mode === 'import'
                 ? 'border-zinc-900 text-zinc-900'
                 : 'border-transparent text-zinc-500 hover:text-zinc-800'
@@ -353,9 +368,41 @@ export function CreatePageModal({
             <FileJson className="size-3.5" aria-hidden />
             Import Schema JSON
           </button>
+          <button
+            type="button"
+            disabled={isModalBusy}
+            onClick={() => {
+              setMode('mcp');
+              setServerError(null);
+            }}
+            className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-medium transition-colors disabled:opacity-50 ${
+              mode === 'mcp'
+                ? 'border-zinc-900 text-zinc-900'
+                : 'border-transparent text-zinc-500 hover:text-zinc-800'
+            }`}
+          >
+            <Plug className="size-3.5" aria-hidden />
+            Generate via MCP
+          </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4 p-6">
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          {mode === 'mcp' ? (
+            <McpGenerateTab
+              existingPageIds={existingPageIds}
+              onBusyChange={setIsMcpBusy}
+              onClose={onClose}
+              onSyncedPage={onSyncedPage}
+              onOpenPageStudio={(pageId) => {
+                if (onOpenPageStudio) {
+                  onOpenPageStudio(pageId);
+                } else {
+                  onClose();
+                }
+              }}
+            />
+          ) : (
+            <form onSubmit={handleSubmit} className="space-y-4 p-6">
           {mode === 'blank' ? (
             <div className="space-y-4">
               <div>
@@ -397,7 +444,7 @@ export function CreatePageModal({
                   />
                 </div>
                 <p className="mt-1 text-[11px] text-zinc-400">
-                  僅限小寫英文、數字與連字號（kebab-case）。
+                  Lowercase letters, numbers, and hyphens only (kebab-case).
                 </p>
               </div>
 
@@ -408,7 +455,7 @@ export function CreatePageModal({
                   onChange={(event) => setIncludeStarterBanner(event.target.checked)}
                   className="size-3.5 rounded border-zinc-300 text-indigo-600 focus:ring-indigo-500"
                 />
-                <span>預設放入一張 Banner 起始組件（不勾選則為純空白畫布）</span>
+                <span>Include a starter Banner component (leave unchecked for a blank canvas)</span>
               </label>
 
               {title.length > 0 || slug.length > 0 ? (
@@ -422,7 +469,7 @@ export function CreatePageModal({
                   {blankValidation.ok ? (
                     <span className="inline-flex items-center gap-1.5 font-medium">
                       <CheckCircle2 className="size-3.5" aria-hidden />
-                      PageDocumentSchema.safeParse() 通過，可建立空白頁面
+                      PageDocumentSchema.safeParse() passed — ready to create page
                     </span>
                   ) : (
                     <ul className="space-y-0.5 font-mono text-[11px]">
@@ -461,13 +508,13 @@ export function CreatePageModal({
               >
                 <Upload className="size-5 text-zinc-400" aria-hidden />
                 <p className="mt-1.5 text-xs text-zinc-600">
-                  拖曳 `.json` 檔案至此，或{' '}
+                  Drag &amp; drop a <code className="font-mono">.json</code> file here, or{' '}
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
                     className="font-medium text-indigo-600 underline-offset-2 hover:underline"
                   >
-                    瀏覽本機檔案
+                    browse local files
                   </button>
                 </p>
                 {uploadedFileName ? (
@@ -603,6 +650,8 @@ export function CreatePageModal({
             </button>
           </footer>
         </form>
+          )}
+        </div>
       </div>
     </div>
   );

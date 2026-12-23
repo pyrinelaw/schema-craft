@@ -171,9 +171,7 @@ function createHistoryLogEntry(
  */
 export function BuilderStudio({ initialPage }: BuilderStudioProps) {
   const [sourceMode, setSourceMode] = useState<SourceMode>('draft');
-  const [selectedComponentId, setSelectedComponentId] = useState<string | null>(
-    initialPage.draftComponents[0]?.id ?? null,
-  );
+  const [selectedComponentId, setSelectedComponentId] = useState<string | null>(null);
   const [mobileTab, setMobileTab] = useState<MobileColumnTab>('preview');
   const [validationLogs, setValidationLogs] = useState<
     readonly ValidationLogEntry[]

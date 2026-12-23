@@ -433,7 +433,7 @@ export function SchemaPlaygroundClient({
           {/* 左欄：Payload JSON 編輯器與 ZodError 路徑列表 */}
           <section
             aria-label="Payload input and Zod diagnostics"
-            className="space-y-4 lg:col-span-5"
+            className="min-w-0 space-y-4 lg:col-span-5"
           >
             <div className="overflow-hidden rounded-2xl border border-zinc-200 bg-zinc-950 text-zinc-100 shadow-xs">
               <div className="flex items-center justify-between border-b border-zinc-800 px-4 py-2.5">
@@ -547,7 +547,7 @@ export function SchemaPlaygroundClient({
           {/* 右欄：復用 ComponentRenderer 展示錯誤邊界與局部降級隔離 */}
           <section
             aria-label="Live ComponentRenderer isolation preview"
-            className="overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-xs lg:col-span-7"
+            className="min-w-0 overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-xs lg:col-span-7"
           >
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200 bg-zinc-50 px-4 py-3">
               <div className="flex items-center gap-2">

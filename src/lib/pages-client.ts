@@ -169,6 +169,18 @@ export function listPagesRequest(
   return requestJson('/api/pages', { method: 'GET' }, ListPagesResponseSchema, options);
 }
 
+export function getPageRequest(
+  pageId: string,
+  options?: ApiRequestOptions,
+): Promise<ApiClientResult<SinglePageResponse>> {
+  return requestJson(
+    `/api/pages/${encodeURIComponent(pageId)}`,
+    { method: 'GET' },
+    SinglePageResponseSchema,
+    options,
+  );
+}
+
 export function createPageRequest(
   document: PageDocument,
   options?: ApiRequestOptions,

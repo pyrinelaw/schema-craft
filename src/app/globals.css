@@ -39,7 +39,8 @@ body {
   color: var(--foreground);
 }
 
-.workspace-shell:has([data-workspace-mode="studio"]) {
+/* 僅在目前啟用分頁為 Studio 時鎖定 100vh，避免 Next.js Router 快取隱藏的 Studio 子樹讓切換後的列表頁無法捲動 */
+.workspace-shell:has(> header[data-active-section="studio"]) {
   height: 100vh;
   overflow: hidden;
   background-color: #f4f4f5;
