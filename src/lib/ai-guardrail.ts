@@ -16,6 +16,9 @@ import {
 import {
   buildComponentPatchSystemPrompt,
   buildFullPageSystemPrompt,
+  GENERATED_LIST_ARRAY_FIELDS,
+  MIN_GENERATED_LIST_ITEMS,
+  MIN_GENERATED_PAGE_COMPONENTS,
 } from '@/lib/prompts';
 import type { ResolvedStorefrontAssets } from '@/lib/unsplash';
 import type {
@@ -207,13 +210,60 @@ function resolveCandidateTitleForPageValidation(rawTitle: unknown): unknown {
   return rawTitle;
 }
 
+function getListFieldForComponentType(type: string): string | undefined {
+  return Object.entries(GENERATED_LIST_ARRAY_FIELDS).find(([key]) => key === type)?.[1];
+}
+
+function collectPageRichnessIssues(
+  rawComponents: readonly unknown[],
+  existingIssuePaths: ReadonlySet<string>,
+): ValidationIssue[] {
+  const issues: ValidationIssue[] = [];
+
+  if (
+    rawComponents.length < MIN_GENERATED_PAGE_COMPONENTS &&
+    !existingIssuePaths.has('components')
+  ) {
+    issues.push({
+      path: 'components',
+      message: `Expected at least ${MIN_GENERATED_PAGE_COMPONENTS} distinct components for a complete page (got ${rawComponents.length})`,
+      code: 'too_small',
+    });
+  }
+
+  rawComponents.forEach((rawComponent, index) => {
+    if (!isRecord(rawComponent) || typeof rawComponent.type !== 'string') return;
+    const listField = getListFieldForComponentType(rawComponent.type);
+    if (!listField) return;
+
+    const listPath = `components.${index}.props.${listField}`;
+    if (existingIssuePaths.has(listPath)) return;
+
+    const props = isRecord(rawComponent.props) ? rawComponent.props : null;
+    const rawList = props ? props[listField] : undefined;
+    const itemCount = Array.isArray(rawList) ? rawList.length : 0;
+
+    if (itemCount < MIN_GENERATED_LIST_ITEMS) {
+      issues.push({
+        path: listPath,
+        message: `${rawComponent.type}.props.${listField} must contain at least ${MIN_GENERATED_LIST_ITEMS} distinct items (got ${itemCount})`,
+        code: 'too_small',
+      });
+    }
+  });
+
+  return issues;
+}
+
 /**
- * 透過 `PageDocumentSchema.safeParse()` 對完整生成結果執行確定性根契約校驗。
+ * 透過 `PageDocumentSchema.safeParse()` 對完整生成結果執行確定性根契約校驗；
+ * 整頁 AI 生成預設亦強制檢驗至少 4 個組件與列表組件至少 4 筆項目，未達標時觸發自愈修復補齊。
  */
 export function validateGeneratedPageDocument(candidate: {
   readonly id?: string;
   readonly title?: unknown;
   readonly rawComponents: readonly unknown[];
+  readonly enforceRichness?: boolean;
 }): PageValidationResult {
   if (!Array.isArray(candidate.rawComponents) || candidate.rawComponents.length === 0) {
     return {
@@ -221,7 +271,7 @@ export function validateGeneratedPageDocument(candidate: {
       issues: [
         {
           path: 'components',
-          message: 'Expected at least 1 valid component inside components array',
+          message: `Expected at least ${MIN_GENERATED_PAGE_COMPONENTS} valid components inside components array`,
           code: 'too_small',
         },
       ],
@@ -238,14 +288,27 @@ export function validateGeneratedPageDocument(candidate: {
   };
 
   const parsed = PageDocumentSchema.safeParse(assembledDocument);
-  if (!parsed.success) {
-    return {
-      ok: false,
-      issues: formatZodIssues(parsed.error).map((issue) => ({
+  const schemaIssues: ValidationIssue[] = parsed.success
+    ? []
+    : formatZodIssues(parsed.error).map((issue) => ({
         path: normalizeComponentIssuePath(issue.path),
         message: issue.message,
         code: issue.code,
-      })),
+      }));
+
+  const enforceRichness = candidate.enforceRichness ?? true;
+  const richnessIssues = enforceRichness
+    ? collectPageRichnessIssues(
+        parsed.success ? parsed.data.draftComponents : candidate.rawComponents,
+        new Set(schemaIssues.map((issue) => issue.path)),
+      )
+    : [];
+
+  const combinedIssues = [...schemaIssues, ...richnessIssues];
+  if (combinedIssues.length > 0 || !parsed.success) {
+    return {
+      ok: false,
+      issues: combinedIssues,
     };
   }
 
@@ -306,6 +369,7 @@ export function extractValidComponentSubset(candidate: {
     id: candidate.id,
     title: candidate.title,
     rawComponents: validComponents,
+    enforceRichness: false,
   });
 
   if (!pageCheck.ok) {
@@ -314,6 +378,7 @@ export function extractValidComponentSubset(candidate: {
       id: candidate.id,
       title: undefined,
       rawComponents: validComponents,
+      enforceRichness: false,
     });
     if (!componentsOnlyCheck.ok) {
       return {
@@ -365,8 +430,9 @@ export function buildGuardrailRepairPrompt(options: {
     '',
     'Repair Instructions:',
     '1. Fix EVERY listed ZodError path while keeping all already-valid components and copy.',
-    '2. Ensure every numeric field is a JSON number (never a string), every required field is present, every id is unique, and all URLs/dates/enums obey the Component Props Schemas.',
-    '3. Return ONLY the complete repaired JSON object `{ "title": "...", "components": [...] }` with no markdown fences or extra text.',
+    `2. Ensure \`components\` contains at least ${MIN_GENERATED_PAGE_COMPONENTS} distinct components and every list array (\`items\`, \`coupons\`, \`products\`, \`categories\`) has at least ${MIN_GENERATED_LIST_ITEMS} distinct items.`,
+    '3. Ensure every numeric field is a JSON number (never a string), every required field is present, every id is unique, and all URLs/dates/enums obey the Component Props Schemas.',
+    '4. Return ONLY the complete repaired JSON object `{ "title": "...", "components": [...] }` with no markdown fences or extra text.',
   ].join('\n');
 }
 

@@ -68,7 +68,11 @@ export function FlashSaleView({ props }: FlashSaleViewProps) {
             暫無閃購商品
           </div>
         ) : (
-          <div className="grid flex-1 grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+          <div
+            className={`grid flex-1 grid-cols-1 gap-2.5 sm:grid-cols-2 ${
+              props.products.length >= 4 ? '' : 'lg:grid-cols-3'
+            }`.trim()}
+          >
             {props.products.map((product) => (
               <div
                 key={product.id}

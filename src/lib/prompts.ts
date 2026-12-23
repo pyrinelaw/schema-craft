@@ -20,6 +20,51 @@ import {
  * 同時將即時檢索到的 Unsplash 主題圖片 URL 注入選圖規則，避免重複圖片與 404 裂圖。
  */
 
+export const MIN_GENERATED_PAGE_COMPONENTS = 4;
+export const MIN_GENERATED_LIST_ITEMS = 4;
+
+export const GENERATED_LIST_ARRAY_FIELDS = {
+  ProductGrid: 'items',
+  CouponList: 'coupons',
+  FlashSale: 'products',
+  CategoryNav: 'categories',
+  FeatureHighlights: 'items',
+} as const satisfies Partial<Record<ComponentType, string>>;
+
+function findListFieldForComponentType(type: ComponentType): string | undefined {
+  return Object.entries(GENERATED_LIST_ARRAY_FIELDS).find(([key]) => key === type)?.[1];
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function injectMinItemsConstraint(
+  schemaNode: unknown,
+  componentType: ComponentType,
+): unknown {
+  const listField = findListFieldForComponentType(componentType);
+  if (!listField || !isPlainRecord(schemaNode) || !isPlainRecord(schemaNode.properties)) {
+    return schemaNode;
+  }
+
+  const targetFieldSchema = schemaNode.properties[listField];
+  if (!isPlainRecord(targetFieldSchema)) {
+    return schemaNode;
+  }
+
+  return {
+    ...schemaNode,
+    properties: {
+      ...schemaNode.properties,
+      [listField]: {
+        ...targetFieldSchema,
+        minItems: MIN_GENERATED_LIST_ITEMS,
+      },
+    },
+  };
+}
+
 function sanitizeJsonSchemaForPrompt(node: unknown): unknown {
   if (Array.isArray(node)) {
     return node.map((item) => sanitizeJsonSchemaForPrompt(item));
@@ -45,11 +90,15 @@ function sanitizeJsonSchemaForPrompt(node: unknown): unknown {
   return cleaned;
 }
 
-function serializeSingleComponentSpec(type: ComponentType): string {
+function serializeSingleComponentSpec(
+  type: ComponentType,
+  options?: { readonly enforceFullPageMinItems?: boolean },
+): string {
   const entry = COMPONENT_REGISTRY[type];
-  const compactPropsSchema = sanitizeJsonSchemaForPrompt(
-    z.toJSONSchema(entry.propsSchema),
-  );
+  const sanitized = sanitizeJsonSchemaForPrompt(z.toJSONSchema(entry.propsSchema));
+  const compactPropsSchema = options?.enforceFullPageMinItems
+    ? injectMinItemsConstraint(sanitized, type)
+    : sanitized;
   return [
     `### ${entry.displayName} (type="${entry.type}")`,
     `Purpose: ${entry.description}`,
@@ -59,7 +108,7 @@ function serializeSingleComponentSpec(type: ComponentType): string {
 
 function serializeComponentCatalogForPrompt(): string {
   return REGISTERED_COMPONENT_TYPES.map((type) =>
-    serializeSingleComponentSpec(type),
+    serializeSingleComponentSpec(type, { enforceFullPageMinItems: true }),
   ).join('\n\n');
 }
 
@@ -81,14 +130,15 @@ export function buildFullPageSystemPrompt(
     'Output ONLY a valid JSON object matching: { "title": string, "components": Array<{ "id": string, "type": ComponentType, "props": object }> }.',
     '',
     '## Required Page Composition',
-    '- You MUST output 4 to 6 rich, distinct components inside `components` (NEVER stop at only 1, 2, or 3 components).',
-    '- Recommended cadence: Banner -> CategoryNav -> CouponList -> FlashSale or CountdownTimer -> ProductGrid (with 2-4 items) -> FeatureHighlights.',
+    `- You MUST output ${MIN_GENERATED_PAGE_COMPONENTS} to 6 rich, distinct components inside \`components\` (NEVER stop at only 1, 2, or 3 components).`,
+    `- Every list-based component MUST contain at least ${MIN_GENERATED_LIST_ITEMS} distinct items (never only 1, 2, or 3 items in \`ProductGrid.props.items\`, \`CouponList.props.coupons\`, \`FlashSale.props.products\`, \`CategoryNav.props.categories\`, or \`FeatureHighlights.props.items\`).`,
+    '- Recommended cadence: Banner -> CategoryNav (4-6 categories) -> CouponList (4 coupons) -> FlashSale (4 products) or CountdownTimer -> ProductGrid (4-8 items; set columns to 2 or 4 when outputting 4 items) -> FeatureHighlights (4 items).',
     `- Valid component \`type\` values ONLY: ${REGISTERED_COMPONENT_TYPES.join(', ')}.`,
     '',
     '## Hard Validation Rules',
     '1. Every component `id` and nested item `id` MUST match /^[a-zA-Z0-9_-]+$/ and be strictly unique (e.g. "cmp_banner_01", "cmp_cat_01", "cmp_coupon_01", "cmp_grid_01", "cmp_trust_01").',
     '2. Nested item `id` values inside arrays (`items`, `coupons`, `products`, `categories`) must also be unique within their array.',
-    `3. Image URLs (\`imageUrl\`) MUST be valid \`http(s)://\` URLs selected from the ${assetSourceNote} below — pick distinct, subject-matching photos for Banner vs Product items:`,
+    `3. Image URLs (\`imageUrl\`) MUST be valid \`http(s)://\` URLs selected from the ${assetSourceNote} below — pick subject-matching photos and maximize distinct URLs across cards:`,
     '   - Banner `imageUrl` candidates:',
     formatImageAssetList(assets.bannerImages),
     '   - Product / FlashSale `imageUrl` candidates (use different URLs for different products):',
@@ -97,8 +147,8 @@ export function buildFullPageSystemPrompt(
     `5. \`endsAt\` MUST be ISO 8601 UTC datetime in the future (e.g. "${DEFAULT_ENDS_AT}"); use \`null\` on Banner unless showing countdown on hero.`,
     '6. When `compareAtPrice` is non-null, strictly satisfy `compareAtPrice > price`.',
     '7. Coupon `code` MUST be 2–20 uppercase characters matching /^[A-Z0-9_-]+$/ (e.g. "SUMMER20").',
-    '8. `ProductGrid.props.columns` MUST be integer `2`, `3`, or `4`.',
-    '9. Strictly respect all `minLength`, `maxLength`, `enum`, and `maxItems` constraints below.',
+    '8. `ProductGrid.props.columns` MUST be integer `2`, `3`, or `4` (use `2` or `4` for 4 items, or `3` with 6 items so rows stay symmetric).',
+    `9. Strictly respect all \`minItems\` (>= ${MIN_GENERATED_LIST_ITEMS}), \`minLength\`, \`maxLength\`, \`enum\`, and \`maxItems\` constraints below.`,
     '10. Write all copy in the language of the user prompt.',
     '',
     '## Component Props Schemas (wrap each item as { "id": "...", "type": "<Type>", "props": { ... } })',
@@ -116,7 +166,8 @@ export function buildFullPageUserPrompt(input: {
 
   return [
     `${contextLine}User Request: ${input.prompt}`,
-    'Output a complete 4 to 6 component campaign page (`Banner`, `CategoryNav`/`CouponList`, `FlashSale`/`CountdownTimer`, `ProductGrid`, and `FeatureHighlights`) inside `{ "title": "...", "components": [...] }`. Verify all enum icons and field max lengths strictly match the schemas.',
+    `Output a complete campaign page with ${MIN_GENERATED_PAGE_COMPONENTS} to 6 distinct components (e.g. \`Banner\`, \`CategoryNav\`/\`CouponList\`, \`FlashSale\`/\`CountdownTimer\`, \`ProductGrid\`, and \`FeatureHighlights\`) inside \`{ "title": "...", "components": [...] }\`.`,
+    `Each list component (\`ProductGrid\`, \`CouponList\`, \`FlashSale\`, \`CategoryNav\`, \`FeatureHighlights\`) MUST contain at least ${MIN_GENERATED_LIST_ITEMS} distinct items. Verify all enum icons and field max lengths strictly match the schemas.`,
   ].join('\n');
 }
 

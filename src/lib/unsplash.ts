@@ -185,7 +185,7 @@ export async function resolveStorefrontAssets(
   try {
     const requestUrl = new URL(UNSPLASH_SEARCH_ENDPOINT);
     requestUrl.searchParams.set('query', query);
-    requestUrl.searchParams.set('per_page', '12');
+    requestUrl.searchParams.set('per_page', '16');
     requestUrl.searchParams.set('content_filter', 'high');
 
     const response = await fetch(requestUrl.toString(), {
@@ -234,7 +234,7 @@ export async function resolveStorefrontAssets(
 
     const productImages: PromptImageCandidate[] = [];
     for (const photo of preferredProductPhotos) {
-      if (productImages.length >= 6) break;
+      if (productImages.length >= 8) break;
       const productUrl = buildSizedUnsplashUrl(photo.urls.raw, 600);
       if (!productUrl) continue;
       productImages.push({ url: productUrl, alt: formatPhotoAlt(photo) });
