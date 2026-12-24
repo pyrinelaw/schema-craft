@@ -24,6 +24,7 @@ import {
 } from '@/components/studio/AiChatPanel';
 import {
   JsonInspector,
+  type JsonEditorFlushResult,
   type ValidationLogEntry,
 } from '@/components/studio/JsonInspector';
 import { PreviewCanvas } from '@/components/studio/PreviewCanvas';
@@ -191,8 +192,17 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
     useState<StreamingPreviewState | null>(null);
   const generateAbortControllerRef = useRef<AbortController | null>(null);
   const streamingLatestRef = useRef<StreamingPreviewState | null>(null);
+  const flushJsonPendingRef = useRef<(() => JsonEditorFlushResult) | null>(null);
+  const [hasPendingJsonEdit, setHasPendingJsonEdit] = useState<boolean>(false);
   const isPublishing = publishState.status === 'publishing';
   const isBusy = isGenerating || isPublishing;
+
+  const registerFlushPending = useCallback(
+    (flush: (() => JsonEditorFlushResult) | null) => {
+      flushJsonPendingRef.current = flush;
+    },
+    [],
+  );
 
   const handleUndoLog = useCallback((entry: PatchHistoryEntry) => {
     setValidationLogs((prev) =>
@@ -251,45 +261,82 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
     [page, hasUnsavedChanges],
   );
 
-  const handleSaveDraft = useCallback(async () => {
-    if (!hasUnsavedChanges || isBusy) return;
+  const handleSaveDraft = useCallback(
+    async (explicitPage?: PageDocument) => {
+      if (isBusy) return;
 
-    saveAbortControllerRef.current?.abort();
-    const controller = new AbortController();
-    saveAbortControllerRef.current = controller;
-    setSaveState({ status: 'saving' });
+      let targetPage = explicitPage ?? page;
+      if (!explicitPage) {
+        const flushResult = flushJsonPendingRef.current?.() ?? { status: 'idle' };
+        if (flushResult.status === 'invalid') {
+          setStudioToast({
+            id: `toast_${Date.now()}`,
+            tone: 'error',
+            title: 'Draft Not Saved',
+            detail: 'Fix the JSON syntax or Zod schema errors in Code Editor first.',
+          });
+          return;
+        }
+        if (flushResult.status === 'committed') {
+          targetPage = flushResult.document;
+        }
+      }
 
-    const result = await savePageDraftRequest(
-      page.id,
-      {
-        id: page.id,
-        title: page.title,
-        draftComponents: page.draftComponents,
-      },
-      { signal: controller.signal },
-    );
+      if (!hasDraftChanges(persistedPage, targetPage)) return;
 
-    if (saveAbortControllerRef.current === controller) {
-      saveAbortControllerRef.current = null;
-    }
+      saveAbortControllerRef.current?.abort();
+      const controller = new AbortController();
+      saveAbortControllerRef.current = controller;
+      setSaveState({ status: 'saving' });
 
-    if (!result.ok) {
-      if (result.aborted) return;
-      setSaveState({ status: 'error', message: result.message });
-      return;
-    }
+      const result = await savePageDraftRequest(
+        targetPage.id,
+        {
+          id: targetPage.id,
+          title: targetPage.title,
+          draftComponents: targetPage.draftComponents,
+        },
+        { signal: controller.signal },
+      );
 
-    setPersistedPage(result.data.page);
-    setSaveState({
-      status: 'saved',
-      savedTimeLabel: new Date(result.data.page.updatedAt).toLocaleTimeString('en-GB', {
-        hour12: false,
-      }),
-    });
-  }, [hasUnsavedChanges, isBusy, page.id, page.title, page.draftComponents]);
+      if (saveAbortControllerRef.current === controller) {
+        saveAbortControllerRef.current = null;
+      }
+
+      if (!result.ok) {
+        if (result.aborted) return;
+        setSaveState({ status: 'error', message: result.message });
+        return;
+      }
+
+      setPersistedPage(result.data.page);
+      setSaveState({
+        status: 'saved',
+        savedTimeLabel: new Date(result.data.page.updatedAt).toLocaleTimeString('en-GB', {
+          hour12: false,
+        }),
+      });
+    },
+    [isBusy, page, persistedPage],
+  );
 
   const handlePublishPage = useCallback(async () => {
     if (isBusy) return;
+
+    let targetPage = page;
+    const flushResult = flushJsonPendingRef.current?.() ?? { status: 'idle' };
+    if (flushResult.status === 'invalid') {
+      setStudioToast({
+        id: `toast_${Date.now()}`,
+        tone: 'error',
+        title: 'Publish Blocked',
+        detail: 'Fix the JSON syntax or Zod schema errors in Code Editor before publishing.',
+      });
+      return;
+    }
+    if (flushResult.status === 'committed') {
+      targetPage = flushResult.document;
+    }
 
     publishAbortControllerRef.current?.abort();
     const controller = new AbortController();
@@ -297,11 +344,11 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
     setPublishState({ status: 'publishing' });
 
     const result = await publishPageRequest(
-      page.id,
+      targetPage.id,
       {
-        id: page.id,
-        title: page.title,
-        draftComponents: page.draftComponents,
+        id: targetPage.id,
+        title: targetPage.title,
+        draftComponents: targetPage.draftComponents,
       },
       { signal: controller.signal },
     );
@@ -343,7 +390,7 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
           ? 'Draft saved and empty snapshot (0 blocks) locked for Published preview.'
           : `Draft saved and ${publishedCount} ${publishedCount === 1 ? 'component' : 'components'} locked into Published snapshot.`,
     });
-  }, [isBusy, page.id, page.title, page.draftComponents, syncPublishedSnapshot]);
+  }, [isBusy, page, syncPublishedSnapshot]);
 
   useEffect(() => {
     if (!studioToast) return;
@@ -364,7 +411,7 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
   }, []);
 
   useEffect(() => {
-    if (!hasUnsavedChanges) return;
+    if (!hasUnsavedChanges && !hasPendingJsonEdit) return;
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {
       event.preventDefault();
     };
@@ -372,7 +419,7 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
     return () => {
       window.removeEventListener('beforeunload', handleBeforeUnload);
     };
-  }, [hasUnsavedChanges]);
+  }, [hasUnsavedChanges, hasPendingJsonEdit]);
 
   useEffect(() => {
     const handleSaveShortcut = (event: KeyboardEvent) => {
@@ -381,8 +428,23 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
       if (!hasModifier || event.key.toLowerCase() !== 's') return;
 
       event.preventDefault();
-      if (hasUnsavedChanges && !isBusy && saveState.status !== 'saving') {
-        void handleSaveDraft();
+      if (isBusy || saveState.status === 'saving') return;
+
+      const flushResult = flushJsonPendingRef.current?.() ?? { status: 'idle' };
+      if (flushResult.status === 'invalid') {
+        setStudioToast({
+          id: `toast_${Date.now()}`,
+          tone: 'error',
+          title: 'Draft Not Saved',
+          detail: 'Fix the JSON syntax or Zod schema errors in Code Editor first.',
+        });
+        return;
+      }
+
+      const candidatePage =
+        flushResult.status === 'committed' ? flushResult.document : page;
+      if (hasDraftChanges(persistedPage, candidatePage)) {
+        void handleSaveDraft(candidatePage);
       }
     };
 
@@ -390,7 +452,7 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
     return () => {
       window.removeEventListener('keydown', handleSaveShortcut);
     };
-  }, [hasUnsavedChanges, isBusy, saveState.status, handleSaveDraft]);
+  }, [isBusy, saveState.status, page, persistedPage, handleSaveDraft]);
 
   const resolvedSelectedComponentId =
     selectedComponentId &&
@@ -960,7 +1022,7 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
                 <AlertCircle className="size-3 shrink-0" aria-hidden />
                 <span className="truncate">{saveState.message}</span>
               </span>
-            ) : hasUnsavedChanges ? (
+            ) : hasUnsavedChanges || hasPendingJsonEdit ? (
               <span
                 role="status"
                 className="inline-flex items-center gap-1.5 rounded-md bg-amber-50 px-2 py-1 text-[11px] font-medium text-amber-700 ring-1 ring-amber-200"
@@ -987,17 +1049,21 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
 
             <button
               type="button"
-              disabled={!hasUnsavedChanges || isBusy || saveState.status === 'saving'}
+              disabled={
+                (!hasUnsavedChanges && !hasPendingJsonEdit) ||
+                isBusy ||
+                saveState.status === 'saving'
+              }
               onClick={() => {
                 void handleSaveDraft();
               }}
               title={
-                hasUnsavedChanges
+                hasUnsavedChanges || hasPendingJsonEdit
                   ? 'Save draft changes to Redis (Cmd/Ctrl + S)'
                   : 'All draft changes saved'
               }
               className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
-                hasUnsavedChanges
+                hasUnsavedChanges || hasPendingJsonEdit
                   ? 'bg-indigo-600 text-white shadow-2xs hover:bg-indigo-700 disabled:cursor-wait disabled:opacity-70'
                   : 'border border-zinc-200 bg-zinc-50 text-zinc-400 disabled:cursor-not-allowed'
               }`}
@@ -1236,6 +1302,8 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
             onSelectComponent={setSelectedComponentId}
             onApplyPageDocument={handleInspectorApplyPageDocument}
             onRemoveComponent={handleRemoveComponent}
+            registerFlushPending={registerFlushPending}
+            onPendingChange={setHasPendingJsonEdit}
           />
         </div>
       </div>

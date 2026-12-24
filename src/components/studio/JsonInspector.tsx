@@ -1,9 +1,10 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
+  Clock3,
   Code2,
   FileJson,
   Lock,
@@ -33,6 +34,25 @@ export type ValidationLogEntry = {
 
 type InspectorTab = 'json' | 'schema' | 'logs';
 
+const EDITOR_DEBOUNCE_MS = 800;
+
+export type JsonEditorFlushResult =
+  | { readonly status: 'idle' }
+  | { readonly status: 'committed'; readonly document: PageDocument }
+  | { readonly status: 'invalid' };
+
+type PendingEditorCommit = {
+  readonly contextKey: string;
+  readonly revision: number;
+  readonly sourceMode: SourceMode;
+  readonly scope: 'component' | 'page';
+  readonly targetComponentId: string | null;
+  readonly targetComponentType: Component['type'] | null;
+  readonly targetIndex: number;
+  readonly baseJson: string;
+  readonly text: string;
+};
+
 type EditorDraftState = {
   readonly contextKey: string;
   readonly revision: number;
@@ -55,6 +75,10 @@ export type JsonInspectorProps = {
     actionLabel: string,
   ) => PatchApplyResult;
   readonly onRemoveComponent?: (componentId: string) => void;
+  readonly registerFlushPending?: (
+    flush: (() => JsonEditorFlushResult) | null,
+  ) => void;
+  readonly onPendingChange?: (hasPending: boolean) => void;
 };
 
 /**
@@ -72,12 +96,36 @@ export function JsonInspector({
   onSelectComponent,
   onApplyPageDocument,
   onRemoveComponent,
+  registerFlushPending,
+  onPendingChange,
 }: JsonInspectorProps) {
   const [activeTab, setActiveTab] = useState<InspectorTab>('json');
   const [pageOverrideForComponentId, setPageOverrideForComponentId] = useState<
     string | null
   >(null);
   const [editorDraft, setEditorDraft] = useState<EditorDraftState | null>(null);
+  const [hasPendingDebounce, setHasPendingDebounce] = useState<boolean>(false);
+  const debounceTimerRef = useRef<number | null>(null);
+  const pendingCommitRef = useRef<PendingEditorCommit | null>(null);
+  const latestPropsRef = useRef({
+    page,
+    historyRevision,
+    onApplyPageDocument,
+    onSelectComponent,
+  });
+
+  useEffect(() => {
+    latestPropsRef.current = {
+      page,
+      historyRevision,
+      onApplyPageDocument,
+      onSelectComponent,
+    };
+  }, [page, historyRevision, onApplyPageDocument, onSelectComponent]);
+
+  useEffect(() => {
+    onPendingChange?.(hasPendingDebounce);
+  }, [hasPendingDebounce, onPendingChange]);
 
   const activeComponents =
     sourceMode === 'published'
@@ -155,107 +203,218 @@ export function JsonInspector({
     return JSON.stringify(summary, null, 2);
   }, [selectedComponent]);
 
+  const clearPendingDebounce = useCallback(() => {
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    pendingCommitRef.current = null;
+    setHasPendingDebounce(false);
+  }, []);
+
+  const commitPendingPayload = useCallback(
+    (pending: PendingEditorCommit): JsonEditorFlushResult => {
+      const {
+        page: currentPage,
+        historyRevision: currentRevision,
+        onApplyPageDocument: applyDoc,
+        onSelectComponent: selectComponent,
+      } = latestPropsRef.current;
+
+      // 若等待期間文檔已被 Undo / AI / Reset 等外部操作更新，略過過期草稿
+      if (pending.revision !== currentRevision) {
+        return { status: 'idle' };
+      }
+
+      let parsedInput: unknown;
+      try {
+        parsedInput = JSON.parse(pending.text);
+      } catch (error) {
+        setEditorDraft({
+          contextKey: pending.contextKey,
+          revision: currentRevision,
+          baseJson: pending.baseJson,
+          syncedJson: null,
+          text: pending.text,
+          parseError:
+            error instanceof Error ? error.message : 'Invalid JSON syntax',
+          issues: [],
+        });
+        return { status: 'invalid' };
+      }
+
+      let candidateDoc: unknown = parsedInput;
+      let actionLabel = 'JSON Edit (Page)';
+
+      if (
+        pending.scope === 'component' &&
+        pending.targetComponentId &&
+        pending.targetIndex >= 0
+      ) {
+        const nextDraftComponents = currentPage.draftComponents.map(
+          (item, index) => (index === pending.targetIndex ? parsedInput : item),
+        );
+        candidateDoc = {
+          ...currentPage,
+          draftComponents: nextDraftComponents,
+        };
+        actionLabel = `JSON Edit (${pending.targetComponentType ?? 'Component'} #${pending.targetComponentId})`;
+      }
+
+      const result = applyDoc(candidateDoc, actionLabel);
+      if (!result.ok) {
+        setEditorDraft({
+          contextKey: pending.contextKey,
+          revision: currentRevision,
+          baseJson: pending.baseJson,
+          syncedJson: null,
+          text: pending.text,
+          parseError: null,
+          issues: result.issues,
+        });
+        return { status: 'invalid' };
+      }
+
+      const updatedComponent =
+        pending.scope === 'component' && pending.targetIndex >= 0
+          ? result.document.draftComponents[pending.targetIndex]
+          : null;
+      const nextCommittedTarget =
+        pending.scope === 'component' && updatedComponent
+          ? updatedComponent
+          : result.document;
+      const nextCommittedJson = JSON.stringify(nextCommittedTarget, null, 2);
+      const nextContextKey = `${pending.sourceMode}:${pending.scope}:${
+        pending.scope === 'component' && updatedComponent
+          ? updatedComponent.id
+          : 'page'
+      }`;
+
+      if (
+        pending.scope === 'component' &&
+        updatedComponent &&
+        pending.targetComponentId &&
+        updatedComponent.id !== pending.targetComponentId
+      ) {
+        selectComponent?.(updatedComponent.id);
+      }
+
+      const nextRevision =
+        result.patch.length > 0 ? currentRevision + 1 : currentRevision;
+
+      setEditorDraft({
+        contextKey: nextContextKey,
+        revision: nextRevision,
+        baseJson: pending.baseJson,
+        syncedJson: nextCommittedJson,
+        text: pending.text,
+        parseError: null,
+        issues: [],
+      });
+
+      return { status: 'committed', document: result.document };
+    },
+    [],
+  );
+
+  const flushPendingEdit = useCallback((): JsonEditorFlushResult => {
+    const pending = pendingCommitRef.current;
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    pendingCommitRef.current = null;
+    setHasPendingDebounce(false);
+
+    if (!pending) {
+      return { status: 'idle' };
+    }
+    return commitPendingPayload(pending);
+  }, [commitPendingPayload]);
+
+  useEffect(() => {
+    registerFlushPending?.(flushPendingEdit);
+    return () => {
+      registerFlushPending?.(null);
+    };
+  }, [registerFlushPending, flushPendingEdit]);
+
+  useEffect(() => {
+    return () => {
+      if (debounceTimerRef.current !== null) {
+        window.clearTimeout(debounceTimerRef.current);
+      }
+    };
+  }, []);
+
   const handleJsonChange = (nextText: string) => {
     if (isReadOnly) return;
 
-    let parsedInput: unknown;
-    try {
-      parsedInput = JSON.parse(nextText);
-    } catch (error) {
-      setEditorDraft({
-        contextKey,
-        revision: historyRevision,
-        baseJson: committedJson,
-        syncedJson: null,
-        text: nextText,
-        parseError:
-          error instanceof Error ? error.message : 'Invalid JSON syntax',
-        issues: [],
-      });
+    const baseJson = activeDraft ? activeDraft.baseJson : committedJson;
+
+    if (nextText === committedJson) {
+      clearPendingDebounce();
+      setEditorDraft(null);
       return;
     }
-
-    let candidateDoc: unknown = parsedInput;
-    let actionLabel = 'JSON Edit (Page)';
-
-    if (
-      effectiveScope === 'component' &&
-      selectedComponent &&
-      selectedIndex >= 0
-    ) {
-      const nextDraftComponents = page.draftComponents.map((item, index) =>
-        index === selectedIndex ? parsedInput : item,
-      );
-      candidateDoc = {
-        ...page,
-        draftComponents: nextDraftComponents,
-      };
-      actionLabel = `JSON Edit (${selectedComponent.type} #${selectedComponent.id})`;
-    }
-
-    const result = onApplyPageDocument(candidateDoc, actionLabel);
-    if (!result.ok) {
-      setEditorDraft({
-        contextKey,
-        revision: historyRevision,
-        baseJson: committedJson,
-        syncedJson: null,
-        text: nextText,
-        parseError: null,
-        issues: result.issues,
-      });
-      return;
-    }
-
-    const updatedComponent =
-      effectiveScope === 'component' && selectedIndex >= 0
-        ? result.document.draftComponents[selectedIndex]
-        : null;
-    const nextCommittedTarget =
-      effectiveScope === 'component' && updatedComponent
-        ? updatedComponent
-        : result.document;
-    const nextCommittedJson = JSON.stringify(nextCommittedTarget, null, 2);
-    const nextContextKey = `${sourceMode}:${effectiveScope}:${
-      effectiveScope === 'component' && updatedComponent
-        ? updatedComponent.id
-        : 'page'
-    }`;
-
-    if (
-      effectiveScope === 'component' &&
-      updatedComponent &&
-      selectedComponent &&
-      updatedComponent.id !== selectedComponent.id
-    ) {
-      onSelectComponent?.(updatedComponent.id);
-    }
-
-    const nextRevision =
-      result.patch.length > 0 ? historyRevision + 1 : historyRevision;
 
     setEditorDraft({
-      contextKey: nextContextKey,
-      revision: nextRevision,
-      baseJson: committedJson,
-      syncedJson: nextCommittedJson,
+      contextKey,
+      revision: historyRevision,
+      baseJson,
+      syncedJson: null,
       text: nextText,
       parseError: null,
       issues: [],
     });
+
+    pendingCommitRef.current = {
+      contextKey,
+      revision: historyRevision,
+      sourceMode,
+      scope: effectiveScope,
+      targetComponentId: selectedComponent?.id ?? null,
+      targetComponentType: selectedComponent?.type ?? null,
+      targetIndex: selectedIndex,
+      baseJson,
+      text: nextText,
+    };
+    setHasPendingDebounce(true);
+
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+    }
+    debounceTimerRef.current = window.setTimeout(() => {
+      debounceTimerRef.current = null;
+      const pending = pendingCommitRef.current;
+      pendingCommitRef.current = null;
+      setHasPendingDebounce(false);
+      if (pending) {
+        commitPendingPayload(pending);
+      }
+    }, EDITOR_DEBOUNCE_MS);
   };
 
   const handleResetEditor = () => {
+    clearPendingDebounce();
     setEditorDraft(null);
   };
 
   const handleSwitchScope = (nextScope: 'component' | 'page') => {
+    flushPendingEdit();
     setEditorDraft(null);
     if (nextScope === 'page' && selectedComponent) {
       setPageOverrideForComponentId(selectedComponent.id);
       return;
     }
     setPageOverrideForComponentId(null);
+  };
+
+  const handleSwitchTab = (nextTab: InspectorTab) => {
+    if (activeTab === 'json' && nextTab !== 'json') {
+      flushPendingEdit();
+    }
+    setActiveTab(nextTab);
   };
 
   return (
@@ -273,17 +432,26 @@ export function JsonInspector({
         </div>
 
         <span
-          data-validation-status={hasValidationErrors ? 'invalid' : 'valid'}
+          data-validation-status={
+            hasValidationErrors ? 'invalid' : hasPendingDebounce ? 'pending' : 'valid'
+          }
           className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
             hasValidationErrors
               ? 'bg-rose-500/15 text-rose-300 ring-1 ring-rose-500/30'
-              : 'bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30'
+              : hasPendingDebounce
+                ? 'bg-indigo-500/15 text-indigo-300 ring-1 ring-indigo-500/30'
+                : 'bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30'
           }`}
         >
           {hasValidationErrors ? (
             <>
               <AlertCircle className="size-3" aria-hidden />
               Zod Blocked
+            </>
+          ) : hasPendingDebounce ? (
+            <>
+              <Clock3 className="size-3" aria-hidden />
+              Pending Sync
             </>
           ) : (
             <>
@@ -305,7 +473,7 @@ export function JsonInspector({
             type="button"
             role="tab"
             aria-selected={activeTab === 'json'}
-            onClick={() => setActiveTab('json')}
+            onClick={() => handleSwitchTab('json')}
             className={`inline-flex items-center gap-1.5 border-b-2 px-2.5 py-1.5 text-xs font-medium transition-colors ${
               activeTab === 'json'
                 ? 'border-indigo-400 text-white'
@@ -319,7 +487,7 @@ export function JsonInspector({
             type="button"
             role="tab"
             aria-selected={activeTab === 'schema'}
-            onClick={() => setActiveTab('schema')}
+            onClick={() => handleSwitchTab('schema')}
             className={`inline-flex items-center gap-1.5 border-b-2 px-2.5 py-1.5 text-xs font-medium transition-colors ${
               activeTab === 'schema'
                 ? 'border-indigo-400 text-white'
@@ -333,7 +501,7 @@ export function JsonInspector({
             type="button"
             role="tab"
             aria-selected={activeTab === 'logs'}
-            onClick={() => setActiveTab('logs')}
+            onClick={() => handleSwitchTab('logs')}
             className={`inline-flex items-center gap-1.5 border-b-2 px-2.5 py-1.5 text-xs font-medium transition-colors ${
               activeTab === 'logs'
                 ? 'border-indigo-400 text-white'
@@ -393,6 +561,7 @@ export function JsonInspector({
               {activeDraft ? (
                 <button
                   type="button"
+                  onMouseDown={clearPendingDebounce}
                   onClick={handleResetEditor}
                   className="inline-flex items-center gap-1 rounded border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-zinc-300 transition-colors hover:bg-zinc-800"
                 >
@@ -407,7 +576,9 @@ export function JsonInspector({
               onRemoveComponent ? (
                 <button
                   type="button"
+                  onMouseDown={clearPendingDebounce}
                   onClick={() => {
+                    clearPendingDebounce();
                     setEditorDraft(null);
                     onRemoveComponent(selectedComponent.id);
                   }}
@@ -438,6 +609,9 @@ export function JsonInspector({
               readOnly={isReadOnly}
               value={editorText}
               onChange={(event) => handleJsonChange(event.target.value)}
+              onBlur={() => {
+                flushPendingEdit();
+              }}
               onKeyDown={(event) => handleCodeEditorTabKeyDown(event, handleJsonChange)}
               className="h-full w-full resize-none rounded-lg border border-zinc-800 bg-zinc-900/70 p-3 font-mono text-xs leading-5 text-zinc-100 focus:border-indigo-500 focus:outline-none read-only:cursor-default read-only:text-zinc-400"
             />
@@ -480,6 +654,16 @@ export function JsonInspector({
                     </li>
                   ))}
                 </ul>
+              </div>
+            ) : hasPendingDebounce ? (
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="inline-flex items-center gap-1.5 text-indigo-300">
+                  <Clock3 className="size-3.5" aria-hidden />
+                  Typing paused sync (validates &amp; records 1 undo step after 0.8s)...
+                </span>
+                <span className="font-mono text-zinc-500">
+                  {activeComponents.length} components
+                </span>
               </div>
             ) : (
               <div className="flex items-center justify-between gap-2 text-[11px]">
