@@ -301,15 +301,27 @@ export function JsonInspector({
         return { status: 'invalid' };
       }
 
+      const currentComponent =
+        pending.scope === 'component' && pending.targetIndex >= 0
+          ? currentPage.draftComponents[pending.targetIndex] ?? null
+          : null;
+      const currentCommittedTarget =
+        pending.scope === 'component' && currentComponent
+          ? currentComponent
+          : currentPage;
       const updatedComponent =
         pending.scope === 'component' && pending.targetIndex >= 0
-          ? result.document.draftComponents[pending.targetIndex]
+          ? result.document.draftComponents[pending.targetIndex] ?? null
           : null;
       const nextCommittedTarget =
         pending.scope === 'component' && updatedComponent
           ? updatedComponent
           : result.document;
-      const nextCommittedJson = JSON.stringify(nextCommittedTarget, null, 2);
+      const nextCommittedJson = JSON.stringify(
+        result.patch.length > 0 ? nextCommittedTarget : currentCommittedTarget,
+        null,
+        2,
+      );
       const nextContextKey = `${pending.sourceMode}:${pending.scope}:${
         pending.scope === 'component' && updatedComponent
           ? updatedComponent.id
@@ -331,7 +343,7 @@ export function JsonInspector({
       setEditorDraft({
         contextKey: nextContextKey,
         revision: nextRevision,
-        baseJson: pending.baseJson,
+        baseJson: nextCommittedJson,
         syncedJson: nextCommittedJson,
         text: pending.text,
         parseError: null,
@@ -378,7 +390,7 @@ export function JsonInspector({
   const handleJsonChange = (nextText: string) => {
     if (isReadOnly) return;
 
-    const baseJson = activeDraft ? activeDraft.baseJson : committedJson;
+    const baseJson = committedJson;
 
     if (nextText === committedJson) {
       clearPendingDebounce();
