@@ -113,7 +113,7 @@ export async function generateValidatedStorefrontPage(options: {
           name: 'StorefrontPage',
           description: 'Generated e-commerce page title and ordered components array',
         }),
-        temperature: 0.4,
+        temperature: 0.35,
         maxRetries: 1,
         abortSignal: options.signal,
       });

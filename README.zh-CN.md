@@ -8,7 +8,7 @@
 
 SchemaCraft 把页面保存为一组有顺序的组件数据。模型负责选择组件、填写属性，Zod 校验数据，React 负责渲染。生成的页面可以继续用可视化工作台或 JSON 编辑器修改，模型无需编写 HTML、CSS 或 JavaScript。
 
-[在线体验](https://schema-craft.netlify.app) · [打开示例工作台](https://schema-craft.netlify.app/studio/summer-flash-sale) · [观看演示视频（MOV）](./docs/assets/demo.mov) · [查看评测报告](./evals/report.md)
+[在线体验](https://schema-craft.netlify.app) · [打开示例工作台](https://schema-craft.netlify.app/studio/summer-flash-sale) · [观看演示视频（MP4）](./docs/assets/demo.mp4) · [查看评测报告](./evals/report.md)
 
 ## 使用说明示例
 

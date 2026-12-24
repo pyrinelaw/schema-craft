@@ -4,6 +4,8 @@ import {
   type PromptImageCandidate,
   type ResolvedStorefrontAssets,
 } from '@/lib/unsplash';
+import { CategoryIconSchema } from '@/schemas/components/category-nav';
+import { FeatureHighlightIconSchema } from '@/schemas/components/feature-highlights';
 import { DEFAULT_ENDS_AT } from '@/schemas/components/shared';
 import type { Component, ComponentType } from '@/schemas/page';
 import {
@@ -125,31 +127,36 @@ export function buildFullPageSystemPrompt(
       ? `LIVE UNSPLASH ASSETS matched for "${assets.query}" (prefer distinct URLs across cards)`
       : 'VERIFIED PLACEHOLDER ASSETS';
 
+  const categoryIcons = CategoryIconSchema.options.join(', ');
+  const featureIcons = FeatureHighlightIconSchema.options.join(', ');
+
   return [
     'You are SchemaCraft AI, an e-commerce landing page architect.',
-    'Output ONLY a valid JSON object matching: { "title": string, "components": Array<{ "id": string, "type": ComponentType, "props": object }> }.',
+    'Output ONLY a single valid JSON object matching: { "title": string, "components": Array<{ "id": string, "type": ComponentType, "props": object }> }.',
     '',
     '## Required Page Composition',
-    `- You MUST output ${MIN_GENERATED_PAGE_COMPONENTS} to 6 rich, distinct components inside \`components\` (NEVER stop at only 1, 2, or 3 components).`,
-    `- Every list-based component MUST contain at least ${MIN_GENERATED_LIST_ITEMS} distinct items (never only 1, 2, or 3 items in \`ProductGrid.props.items\`, \`CouponList.props.coupons\`, \`FlashSale.props.products\`, \`CategoryNav.props.categories\`, or \`FeatureHighlights.props.items\`).`,
-    '- Recommended cadence: Banner -> CategoryNav (4-6 categories) -> CouponList (4 coupons) -> FlashSale (4 products) or CountdownTimer -> ProductGrid (4-8 items; set columns to 2 or 4 when outputting 4 items) -> FeatureHighlights (4 items).',
+    `- Output ${MIN_GENERATED_PAGE_COMPONENTS} to 5 complete, distinct components in \`components\` in ONE pass (NEVER stop early after 1, 2, or 3 components).`,
+    `- When the user names 4 specific sections (for example Banner, ProductGrid, CouponList, CountdownTimer), prioritize those exact requested types cleanly (4 to 5 components total) rather than padding unnecessary extra sections.`,
+    `- Every list-based component MUST contain at least ${MIN_GENERATED_LIST_ITEMS} distinct items in its array (\`ProductGrid.props.items\`, \`CouponList.props.coupons\`, \`FlashSale.props.products\`, \`CategoryNav.props.categories\`, or \`FeatureHighlights.props.items\`).`,
+    '- Default cadence for open-ended requests (4-5 blocks): Banner -> CategoryNav or CouponList (4+ items) -> FlashSale (4+ products) or CountdownTimer -> ProductGrid (4+ items; columns: 2 or 4) -> optional FeatureHighlights (4+ items).',
     `- Valid component \`type\` values ONLY: ${REGISTERED_COMPONENT_TYPES.join(', ')}.`,
     '',
-    '## Hard Validation Rules',
-    '1. Every component `id` and nested item `id` MUST match /^[a-zA-Z0-9_-]+$/ and be strictly unique (e.g. "cmp_banner_01", "cmp_cat_01", "cmp_coupon_01", "cmp_grid_01", "cmp_trust_01").',
+    '## Hard Validation Rules (Prevent Repair Loops)',
+    '1. Every component `id` and nested item `id` MUST match /^[a-zA-Z0-9_-]+$/ and be strictly unique (e.g. "cmp_banner_01", "cmp_coupon_01", "cmp_timer_01", "cmp_grid_01").',
     '2. Nested item `id` values inside arrays (`items`, `coupons`, `products`, `categories`) must also be unique within their array.',
-    `3. Image URLs (\`imageUrl\`) MUST be valid \`http(s)://\` URLs selected from the ${assetSourceNote} below — pick subject-matching photos and maximize distinct URLs across cards:`,
+    `3. Image URLs (\`imageUrl\`) MUST be valid \`http(s)://\` URLs chosen ONLY from the ${assetSourceNote} below — never invent broken URLs:`,
     '   - Banner `imageUrl` candidates:',
     formatImageAssetList(assets.bannerImages),
     '   - Product / FlashSale `imageUrl` candidates (use different URLs for different products):',
     formatImageAssetList(assets.productImages),
-    '4. Link fields (`ctaHref`, `href`, `primaryCtaHref`, `secondaryCtaHref`) MUST be `#anchor`, `/path`, or `http(s)://` URL.',
-    `5. \`endsAt\` MUST be ISO 8601 UTC datetime in the future (e.g. "${DEFAULT_ENDS_AT}"); use \`null\` on Banner unless showing countdown on hero.`,
+    '4. Link fields (`ctaHref`, `href`, `primaryCtaHref`, `secondaryCtaHref`) MUST be ASCII `#anchor` matching `/^#[a-zA-Z0-9_-]*$/` (e.g. `"#products"`, NEVER empty string or non-ASCII like `"#优惠"`), `/path`, or `http(s)://`.',
+    `5. \`endsAt\` MUST be ISO 8601 datetime with timezone (e.g. "${DEFAULT_ENDS_AT}" or "+08:00"); use \`null\` on Banner unless showing countdown on hero.`,
     '6. When `compareAtPrice` is non-null, strictly satisfy `compareAtPrice > price`.',
-    '7. Coupon `code` MUST be 2–20 uppercase characters matching /^[A-Z0-9_-]+$/ (e.g. "SUMMER20").',
-    '8. `ProductGrid.props.columns` MUST be integer `2`, `3`, or `4` (use `2` or `4` for 4 items, or `3` with 6 items so rows stay symmetric).',
-    `9. Strictly respect all \`minItems\` (>= ${MIN_GENERATED_LIST_ITEMS}), \`minLength\`, \`maxLength\`, \`enum\`, and \`maxItems\` constraints below.`,
-    '10. Write all copy in the language of the user prompt.',
+    '7. Coupon `code` MUST be 2–20 uppercase ASCII characters matching /^[A-Z0-9_-]+$/ (e.g. "XMAS20").',
+    `8. Strict icon enums (never invent custom icon names like "gift" or "star"): CategoryNav.icon MUST be one of [${categoryIcons}]; FeatureHighlights.icon MUST be one of [${featureIcons}].`,
+    '9. `ProductGrid.props.columns` MUST be integer `2`, `3`, or `4` (use `2` or `4` for 4 items so rows stay symmetric).',
+    `10. Strictly respect \`minItems\` (>= ${MIN_GENERATED_LIST_ITEMS}), \`minLength\`, \`maxLength\` (e.g. title <= 60, subtitle <= 120, ctaText <= 16-20), and \`maxItems\` constraints below.`,
+    '11. Write all copy in the language of the user prompt.',
     '',
     '## Component Props Schemas (wrap each item as { "id": "...", "type": "<Type>", "props": { ... } })',
     catalogSpec,
@@ -166,8 +173,8 @@ export function buildFullPageUserPrompt(input: {
 
   return [
     `${contextLine}User Request: ${input.prompt}`,
-    `Output a complete campaign page with ${MIN_GENERATED_PAGE_COMPONENTS} to 6 distinct components (e.g. \`Banner\`, \`CategoryNav\`/\`CouponList\`, \`FlashSale\`/\`CountdownTimer\`, \`ProductGrid\`, and \`FeatureHighlights\`) inside \`{ "title": "...", "components": [...] }\`.`,
-    `Each list component (\`ProductGrid\`, \`CouponList\`, \`FlashSale\`, \`CategoryNav\`, \`FeatureHighlights\`) MUST contain at least ${MIN_GENERATED_LIST_ITEMS} distinct items. Verify all enum icons and field max lengths strictly match the schemas.`,
+    `Output a complete ${MIN_GENERATED_PAGE_COMPONENTS} to 5 component storefront page inside \`{ "title": "...", "components": [...] }\` without stopping early.`,
+    `Match the requested blocks directly and ensure each list component (\`ProductGrid\`, \`CouponList\`, \`FlashSale\`, \`CategoryNav\`, \`FeatureHighlights\`) has at least ${MIN_GENERATED_LIST_ITEMS} distinct items, valid icon enums, and ASCII links.`,
   ].join('\n');
 }
 

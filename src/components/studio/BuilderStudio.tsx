@@ -575,9 +575,7 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
               'AI Generate Page (Stopped)',
             );
             if (applyResult.ok) {
-              setSelectedComponentId(
-                applyResult.document.draftComponents[0]?.id ?? null,
-              );
+              setSelectedComponentId(null);
             }
           } else {
             setLastPatchSummary('Ready');
@@ -654,9 +652,7 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
         return;
       }
 
-      setSelectedComponentId(
-        applyResult.document.draftComponents[0]?.id ?? null,
-      );
+      setSelectedComponentId(null);
       const displayIssues: readonly ValidationIssue[] | undefined =
         event.validationStatus === 'repaired'
           ? event.repairedFromIssues

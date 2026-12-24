@@ -25,6 +25,9 @@ import type {
   GuardrailValidationStatus,
   TokenUsage,
 } from '@/schemas/generate';
+import { CategoryIconSchema } from '@/schemas/components/category-nav';
+import { FeatureHighlightIconSchema } from '@/schemas/components/feature-highlights';
+import { DEFAULT_ENDS_AT } from '@/schemas/components/shared';
 import {
   ComponentSchema,
   PageDocumentSchema,
@@ -44,7 +47,7 @@ import {
  */
 
 export const MAX_REPAIR_ATTEMPTS = 2;
-const REPAIR_STEP_TIMEOUT_MS = 25_000;
+const REPAIR_STEP_TIMEOUT_MS = 35_000;
 const MAX_DIAGNOSTIC_ISSUES = 12;
 const MAX_BROKEN_JSON_CHARS = 12_000;
 
@@ -401,6 +404,39 @@ export function extractValidComponentSubset(candidate: {
   };
 }
 
+function buildTargetedRepairHints(issues: readonly ValidationIssue[]): string[] {
+  const hints: string[] = [];
+  const issuePaths = issues.map((issue) => issue.path.toLowerCase());
+  const issueMessages = issues.map((issue) => issue.message.toLowerCase());
+
+  if (issues.some((issue) => issue.path === 'components' || issue.code === 'too_small')) {
+    hints.push(
+      `If components were missing or truncated, keep valid existing components and expand cleanly in ONE step to ${MIN_GENERATED_PAGE_COMPONENTS}–5 distinct components matching the user request, with >= ${MIN_GENERATED_LIST_ITEMS} distinct items in every list component array.`,
+    );
+  }
+  if (
+    issuePaths.some((path) => path.includes('icon')) ||
+    issueMessages.some((msg) => msg.includes('expected one of') || msg.includes('invalid option'))
+  ) {
+    hints.push(
+      `Use ONLY valid icons: CategoryNav.icon=[${CategoryIconSchema.options.join(', ')}]; FeatureHighlights.icon=[${FeatureHighlightIconSchema.options.join(', ')}].`,
+    );
+  }
+  if (issuePaths.some((path) => path.includes('href') || path.includes('imageurl'))) {
+    hints.push(
+      'Links (`ctaHref`, `href`, etc.) must be ASCII `#anchor` (`/^#[a-zA-Z0-9_-]*$/`), `/path`, or `https://...`; `imageUrl` must use candidate `http(s)://` URLs.',
+    );
+  }
+  if (issuePaths.some((path) => path.includes('code'))) {
+    hints.push('Coupon `code` MUST be 2-20 uppercase ASCII chars matching /^[A-Z0-9_-]+$/.');
+  }
+  if (issuePaths.some((path) => path.includes('endsat'))) {
+    hints.push(`\`endsAt\` MUST be valid ISO 8601 datetime with timezone (e.g. "${DEFAULT_ENDS_AT}").`);
+  }
+
+  return hints;
+}
+
 export function buildGuardrailRepairPrompt(options: {
   readonly userPrompt: string;
   readonly brokenOutput: unknown;
@@ -418,19 +454,22 @@ export function buildGuardrailRepairPrompt(options: {
       ? `${serializedBroken.slice(0, MAX_BROKEN_JSON_CHARS)}\n... (truncated)`
       : serializedBroken;
 
+  const targetedHints = buildTargetedRepairHints(options.issues);
+
   return [
     `Original user request: ${options.userPrompt}`,
     '',
     `Self-Correction Attempt #${options.attempt} of ${MAX_REPAIR_ATTEMPTS}:`,
     'Your previous JSON output failed deterministic Zod PageDocumentSchema validation with these exact errors:',
     issueLines,
+    ...(targetedHints.length > 0 ? ['', 'Targeted Fix Guidance:', ...targetedHints.map((h) => `- ${h}`)] : []),
     '',
     'Previous invalid JSON output:',
     clippedBroken,
     '',
     'Repair Instructions:',
-    '1. Fix EVERY listed ZodError path while keeping all already-valid components and copy.',
-    `2. Ensure \`components\` contains at least ${MIN_GENERATED_PAGE_COMPONENTS} distinct components and every list array (\`items\`, \`coupons\`, \`products\`, \`categories\`) has at least ${MIN_GENERATED_LIST_ITEMS} distinct items.`,
+    '1. Fix EVERY listed ZodError path in a SINGLE pass without introducing new schema errors.',
+    `2. Ensure \`components\` contains ${MIN_GENERATED_PAGE_COMPONENTS}–5 distinct components and every list array (\`items\`, \`coupons\`, \`products\`, \`categories\`) has at least ${MIN_GENERATED_LIST_ITEMS} distinct items with unique ids.`,
     '3. Ensure every numeric field is a JSON number (never a string), every required field is present, every id is unique, and all URLs/dates/enums obey the Component Props Schemas.',
     '4. Return ONLY the complete repaired JSON object `{ "title": "...", "components": [...] }` with no markdown fences or extra text.',
   ].join('\n');

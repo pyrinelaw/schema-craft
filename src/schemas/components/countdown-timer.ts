@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ComponentIdSchema, DEFAULT_ENDS_AT } from './shared';
+import { ComponentIdSchema, DEFAULT_ENDS_AT, IsoDateTimeSchema } from './shared';
 
 export const CountdownTimerPropsSchema = z.object({
   title: z
@@ -15,10 +15,9 @@ export const CountdownTimerPropsSchema = z.object({
     .max(120)
     .default('')
     .describe('Optional supporting caption below the timer'),
-  endsAt: z.iso
-    .datetime()
-    .default(DEFAULT_ENDS_AT)
-    .describe('Target ISO 8601 end timestamp for the countdown'),
+  endsAt: IsoDateTimeSchema.default(DEFAULT_ENDS_AT).describe(
+    'Target ISO 8601 end timestamp for the countdown',
+  ),
   expiredText: z
     .string()
     .trim()

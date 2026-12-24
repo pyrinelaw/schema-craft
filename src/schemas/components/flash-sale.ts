@@ -7,6 +7,7 @@ import {
   ComponentIdSchema,
   DEFAULT_ENDS_AT,
   hasValidCompareAtPrice,
+  IsoDateTimeSchema,
 } from './shared';
 
 export const FlashSaleProductSchema = BaseProductItemSchema.refine(
@@ -29,10 +30,9 @@ export const FlashSalePropsSchema = z.object({
     .max(24)
     .default('FLASH SALE')
     .describe('Short urgency badge text displayed in the sale header'),
-  endsAt: z.iso
-    .datetime()
-    .default(DEFAULT_ENDS_AT)
-    .describe('ISO 8601 timestamp when the flash sale ends'),
+  endsAt: IsoDateTimeSchema.default(DEFAULT_ENDS_AT).describe(
+    'ISO 8601 timestamp when the flash sale ends',
+  ),
   claimedPercent: z
     .number()
     .min(0)

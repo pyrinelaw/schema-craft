@@ -4,6 +4,7 @@ import {
   ComponentIdSchema,
   DEFAULT_BANNER_IMAGE_URL,
   HttpUrlSchema,
+  IsoDateTimeSchema,
   TextAlignSchema,
 } from './shared';
 
@@ -37,9 +38,7 @@ export const BannerPropsSchema = z.object({
   textAlign: TextAlignSchema.default('center').describe(
     'Horizontal alignment of headline and CTA content',
   ),
-  endsAt: z.iso
-    .datetime()
-    .nullable()
+  endsAt: IsoDateTimeSchema.nullable()
     .default(null)
     .describe('Optional ISO 8601 end timestamp to show a live countdown badge on the banner'),
 });

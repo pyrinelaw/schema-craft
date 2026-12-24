@@ -7,6 +7,7 @@ import {
   parseJsonObjectFromLlmText,
   runSelfCorrectionLoop,
   stripMarkdownJsonFence,
+  validateGeneratedPageDocument,
 } from '@/lib/ai-guardrail';
 import { jsonError, parseJsonBody } from '@/lib/api-response';
 import {
@@ -96,6 +97,8 @@ function extractErrorMessage(error: unknown): string {
 async function executeStreamAttempt(options: {
   readonly provider: OpenAIProvider;
   readonly model: string;
+  readonly pageId?: string;
+  readonly allowInterruptedRecovery: boolean;
   readonly systemPrompt: string;
   readonly userPrompt: string;
   readonly startedAtMs: number;
@@ -110,7 +113,7 @@ async function executeStreamAttempt(options: {
       name: 'StorefrontPage',
       description: 'Generated e-commerce page title and ordered components array',
     }),
-    temperature: 0.4,
+    temperature: 0.35,
     maxRetries: 1,
     timeout: {
       totalMs: STREAM_TIMEOUT_MS,
@@ -244,18 +247,40 @@ async function executeStreamAttempt(options: {
       ? finalParsed.value
       : latestValidRootValue);
 
-  if (
-    finishReason === 'interrupted' &&
-    (!finalRoot ||
-      !Array.isArray(finalRoot.components) ||
-      extractPreviewableComponents(finalRoot.components, finalRoot.components.length).length === 0)
-  ) {
-    return {
-      kind: 'interrupted',
-      finishReason,
-      textLen: accumulatedText.length,
-      tail: accumulatedText.slice(-300),
-    };
+  const candidateComponents =
+    finalRoot && Array.isArray(finalRoot.components) ? finalRoot.components : [];
+  const candidateTitle = finalRoot?.title ?? lastEmittedTitle;
+
+  if (finishReason === 'interrupted') {
+    const validPreviewCount = extractPreviewableComponents(
+      candidateComponents,
+      candidateComponents.length,
+    ).length;
+
+    if (validPreviewCount === 0) {
+      return {
+        kind: 'interrupted',
+        finishReason,
+        textLen: accumulatedText.length,
+        tail: accumulatedText.slice(-300),
+      };
+    }
+
+    if (options.allowInterruptedRecovery) {
+      const fullValidation = validateGeneratedPageDocument({
+        id: options.pageId,
+        title: candidateTitle,
+        rawComponents: candidateComponents,
+      });
+      if (!fullValidation.ok) {
+        return {
+          kind: 'interrupted',
+          finishReason,
+          textLen: accumulatedText.length,
+          tail: accumulatedText.slice(-300),
+        };
+      }
+    }
   }
 
   let usage: TokenUsage | undefined;
@@ -267,8 +292,8 @@ async function executeStreamAttempt(options: {
 
   return {
     kind: 'completed',
-    rawTitle: finalRoot?.title ?? lastEmittedTitle,
-    rawComponents: finalRoot && Array.isArray(finalRoot.components) ? finalRoot.components : [],
+    rawTitle: candidateTitle,
+    rawComponents: candidateComponents,
     ttftMs,
     finishReason,
     accumulatedText,
@@ -375,6 +400,8 @@ export async function POST(request: Request): Promise<Response> {
           const outcome = await executeStreamAttempt({
             provider,
             model: config.model,
+            pageId: parsedRequest.data.pageId,
+            allowInterruptedRecovery: attempt <= MAX_INTERRUPTED_RECOVERY_ATTEMPTS,
             systemPrompt,
             userPrompt,
             startedAtMs,
