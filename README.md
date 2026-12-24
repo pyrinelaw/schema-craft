@@ -8,7 +8,10 @@ Describe what you want and let AI generate a campaign page. Then click a compone
 
 SchemaCraft stores a page as an ordered list of component data. The model picks components and fills in their props, Zod validates the data, and React renders it. Generated pages can be further edited in the visual Studio or the JSON editor. The model never writes HTML, CSS, or JavaScript.
 
-[Live demo](https://schema-craft.netlify.app) · [Open the sample Studio](https://schema-craft.netlify.app/studio/summer-flash-sale) · [Watch the demo video (MP4)](./docs/assets/demo.mp4) · [View the eval report](./evals/report.md)
+[Live demo](https://schema-craft.netlify.app) · [Open the sample Studio](https://schema-craft.netlify.app/studio/summer-flash-sale) · [Watch the full demo video (MP4)](https://github.com/user-attachments/assets/73a45e46-6b7c-4b9b-b9ea-aa89834d3c1a) · [View the eval report](./evals/report.md)
+
+![SchemaCraft Demo Preview](./docs/assets/demo-preview.webp)
+*2x full walkthrough preview (auto-play WebP). [Watch the full 5-minute 1x HD video (MP4)](https://github.com/user-attachments/assets/73a45e46-6b7c-4b9b-b9ea-aa89834d3c1a).*
 
 ## Walkthrough
 
