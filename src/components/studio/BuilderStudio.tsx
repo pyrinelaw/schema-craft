@@ -121,26 +121,32 @@ function formatPatchSummary(patches: readonly JsonPatchOperation[]): string {
     .concat(patches.length > 3 ? ` (+${patches.length - 3} more)` : '');
 }
 
+function createBlockedLogEntry(
+  action: string,
+  issues: readonly ValidationIssue[],
+): ValidationLogEntry {
+  const now = new Date();
+  return {
+    id: `${now.getTime()}-${Math.random().toString(36).slice(2, 7)}`,
+    timestamp: now.toLocaleTimeString('en-GB', { hour12: false }),
+    action,
+    status: 'blocked',
+    issues,
+  };
+}
+
 function createLogEntry(
   action: string,
   result: PatchApplyResult,
 ): ValidationLogEntry {
-  const now = new Date();
-  const timestamp = now.toLocaleTimeString('en-GB', { hour12: false });
-
   if (!result.ok) {
-    return {
-      id: `${now.getTime()}-${Math.random().toString(36).slice(2, 7)}`,
-      timestamp,
-      action,
-      status: 'blocked',
-      issues: result.issues,
-    };
+    return createBlockedLogEntry(action, result.issues);
   }
 
+  const now = new Date();
   return {
     id: `${now.getTime()}-${Math.random().toString(36).slice(2, 7)}`,
-    timestamp,
+    timestamp: now.toLocaleTimeString('en-GB', { hour12: false }),
     action,
     status: 'passed',
     issues: [],
@@ -483,6 +489,14 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
       setLastPatchSummary(formatPatchSummary(result.patch));
     }
   }, []);
+
+  const appendBlockedLog = useCallback(
+    (action: string, issues: readonly ValidationIssue[]) => {
+      const entry = createBlockedLogEntry(action, issues);
+      setValidationLogs((prev) => [entry, ...prev].slice(0, 30));
+    },
+    [],
+  );
 
   const handleApplyPageDocument = useCallback(
     (candidateDoc: unknown, actionLabel: string): PatchApplyResult => {
@@ -1301,6 +1315,7 @@ export function BuilderStudio({ initialPage }: BuilderStudioProps) {
             validationLogs={validationLogs}
             onSelectComponent={setSelectedComponentId}
             onApplyPageDocument={handleInspectorApplyPageDocument}
+            onLogBlockedValidation={appendBlockedLog}
             onRemoveComponent={handleRemoveComponent}
             registerFlushPending={registerFlushPending}
             onPendingChange={setHasPendingJsonEdit}

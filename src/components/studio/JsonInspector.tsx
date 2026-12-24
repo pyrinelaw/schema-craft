@@ -74,6 +74,10 @@ export type JsonInspectorProps = {
     candidateDoc: unknown,
     actionLabel: string,
   ) => PatchApplyResult;
+  readonly onLogBlockedValidation?: (
+    actionLabel: string,
+    issues: readonly ValidationIssue[],
+  ) => void;
   readonly onRemoveComponent?: (componentId: string) => void;
   readonly registerFlushPending?: (
     flush: (() => JsonEditorFlushResult) | null,
@@ -95,6 +99,7 @@ export function JsonInspector({
   validationLogs,
   onSelectComponent,
   onApplyPageDocument,
+  onLogBlockedValidation,
   onRemoveComponent,
   registerFlushPending,
   onPendingChange,
@@ -110,18 +115,11 @@ export function JsonInspector({
   const latestPropsRef = useRef({
     page,
     historyRevision,
+    hasValidationErrors: false,
     onApplyPageDocument,
+    onLogBlockedValidation,
     onSelectComponent,
   });
-
-  useEffect(() => {
-    latestPropsRef.current = {
-      page,
-      historyRevision,
-      onApplyPageDocument,
-      onSelectComponent,
-    };
-  }, [page, historyRevision, onApplyPageDocument, onSelectComponent]);
 
   useEffect(() => {
     onPendingChange?.(hasPendingDebounce);
@@ -171,6 +169,24 @@ export function JsonInspector({
     (entry) => entry.status === 'blocked',
   ).length;
 
+  useEffect(() => {
+    latestPropsRef.current = {
+      page,
+      historyRevision,
+      hasValidationErrors,
+      onApplyPageDocument,
+      onLogBlockedValidation,
+      onSelectComponent,
+    };
+  }, [
+    page,
+    historyRevision,
+    hasValidationErrors,
+    onApplyPageDocument,
+    onLogBlockedValidation,
+    onSelectComponent,
+  ]);
+
   const schemaSpecPreview = useMemo(() => {
     if (selectedComponent) {
       const entry = getComponentRegistryEntry(selectedComponent.type);
@@ -218,6 +234,7 @@ export function JsonInspector({
         page: currentPage,
         historyRevision: currentRevision,
         onApplyPageDocument: applyDoc,
+        onLogBlockedValidation: logBlockedValidation,
         onSelectComponent: selectComponent,
       } = latestPropsRef.current;
 
@@ -226,31 +243,41 @@ export function JsonInspector({
         return { status: 'idle' };
       }
 
+      const isComponentScope =
+        pending.scope === 'component' &&
+        Boolean(pending.targetComponentId) &&
+        pending.targetIndex >= 0;
+      const actionLabel = isComponentScope
+        ? `JSON Edit (${pending.targetComponentType ?? 'Component'} #${pending.targetComponentId})`
+        : 'JSON Edit (Page)';
+
       let parsedInput: unknown;
       try {
         parsedInput = JSON.parse(pending.text);
       } catch (error) {
+        const parseMessage =
+          error instanceof Error ? error.message : 'Invalid JSON syntax';
         setEditorDraft({
           contextKey: pending.contextKey,
           revision: currentRevision,
           baseJson: pending.baseJson,
           syncedJson: null,
           text: pending.text,
-          parseError:
-            error instanceof Error ? error.message : 'Invalid JSON syntax',
+          parseError: parseMessage,
           issues: [],
         });
+        logBlockedValidation?.(actionLabel, [
+          {
+            path: '(json-syntax)',
+            message: parseMessage,
+          },
+        ]);
         return { status: 'invalid' };
       }
 
       let candidateDoc: unknown = parsedInput;
-      let actionLabel = 'JSON Edit (Page)';
 
-      if (
-        pending.scope === 'component' &&
-        pending.targetComponentId &&
-        pending.targetIndex >= 0
-      ) {
+      if (isComponentScope) {
         const nextDraftComponents = currentPage.draftComponents.map(
           (item, index) => (index === pending.targetIndex ? parsedInput : item),
         );
@@ -258,7 +285,6 @@ export function JsonInspector({
           ...currentPage,
           draftComponents: nextDraftComponents,
         };
-        actionLabel = `JSON Edit (${pending.targetComponentType ?? 'Component'} #${pending.targetComponentId})`;
       }
 
       const result = applyDoc(candidateDoc, actionLabel);
@@ -327,7 +353,9 @@ export function JsonInspector({
     setHasPendingDebounce(false);
 
     if (!pending) {
-      return { status: 'idle' };
+      return latestPropsRef.current.hasValidationErrors
+        ? { status: 'invalid' }
+        : { status: 'idle' };
     }
     return commitPendingPayload(pending);
   }, [commitPendingPayload]);
@@ -443,7 +471,12 @@ export function JsonInspector({
                 : 'bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30'
           }`}
         >
-          {hasValidationErrors ? (
+          {parseError !== null ? (
+            <>
+              <AlertCircle className="size-3" aria-hidden />
+              JSON Error
+            </>
+          ) : issues.length > 0 ? (
             <>
               <AlertCircle className="size-3" aria-hidden />
               Zod Blocked
